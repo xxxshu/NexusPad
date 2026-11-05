@@ -29,30 +29,37 @@ class GestureCallbacks {
   final void Function(double x, double y)? onTapAt;
 
   const GestureCallbacks({
-    this.onMove, this.onClick, this.onDblClick, this.onRightClick,
-    this.onMouseDown, this.onMouseUp, this.onScroll, this.onPinch,
-    this.onModeChange, this.onTapAt,
+    this.onMove,
+    this.onClick,
+    this.onDblClick,
+    this.onRightClick,
+    this.onMouseDown,
+    this.onMouseUp,
+    this.onScroll,
+    this.onPinch,
+    this.onModeChange,
+    this.onTapAt,
   });
 }
 
-/// 触控板手势引擎 v3 — 直接匹配网页版 app.js 逻辑
+/// 触控板手势引擎 v3
 /// 删除了复杂状态机，改为直接在 move 事件中判定和处理
 class GestureEngine {
   final GestureCallbacks callbacks;
   GestureEngine(this.callbacks);
 
-  // ── 常量（与网页版完全一致） ──
+  // ── 手势参数 ──
   static const double _th = 8.0;
-  static const int _longPressMs = 400;
+  static const int _longPressMs = 250;
   static const int _tapMaxMs = 250;
   static const int _dblTapTimeMs = 300;
   static const double _dblTapDistPx = 10.0;
   static const double _pinchTh = 0.08;
-  static const double _pinchSendTh = 0.15; // 匹配网页版阈值
+  static const double _pinchSendTh = 0.15;
   static const double _inertiaRate = 0.998;
   static const double _inertiaStopTh = 0.5;
   // ignore: prefer_final_fields
-  static double _scrollScale = 0.5; // 默认 50%
+  static double _scrollScale = 0.25;
   static const double _scrollLinearTh = 8.0; // 中等速度以下都走线性
   // ignore: prefer_final_fields
   static double _moveScale = 1.5; // 默认鼠标灵敏度
@@ -100,17 +107,20 @@ class GestureEngine {
   int _lastScrT = 0;
   double _scrollTickAccDist = 0;
   int _lastScrollTickT = 0;
+  bool _ignoreMultiTouchSequence = false;
 
   GestureMode get mode => _mode;
 
-  /// 设置滚动灵敏度 (0.1 ~ 1.0，默认 0.25)
+  /// Set the effective scroll scale for the 0%..100% touchpad range.
   static void setScrollSensitivity(double value) {
-    _scrollScale = value.clamp(0.1, 1.0);
+    _scrollScale = value.clamp(0.0, 1.0);
   }
-  /// 设置鼠标移动灵敏度 (0.5 ~ 3.0，默认 1.0)
+
+  /// 设置鼠标移动灵敏度 (0.5 ~ 5.5)。
   static void setMoveSensitivity(double value) {
-    _moveScale = value.clamp(0.5, 3.0);
+    _moveScale = value.clamp(0.5, 5.5);
   }
+
   static double get scrollSensitivity => _scrollScale;
   static double get moveSensitivity => _moveScale;
 
@@ -129,31 +139,55 @@ class GestureEngine {
     _fingers[e.pointer] = _Finger(e.position.dx, e.position.dy);
     _stopInertia();
 
+    if (_ignoreMultiTouchSequence || _fingers.length >= 3) {
+      if (!_ignoreMultiTouchSequence) {
+        _longPressTimer?.cancel();
+        if (_pressing) {
+          _pressing = false;
+          callbacks.onMouseUp?.call();
+        }
+        _ignoreMultiTouchSequence = true;
+        _setMode(GestureMode.idle);
+      }
+      return;
+    }
+
     if (_fingers.length == 1) {
       _moved = false;
       _tStart = e.timeStamp.inMilliseconds;
       _startX = e.position.dx;
       _startY = e.position.dy;
-      _prevDx = 0; _prevDy = 0;
+      _prevDx = 0;
+      _prevDy = 0;
       _smoothedSpeed = 0;
-      _mvAccX = 0; _mvAccY = 0;
+      _mvAccX = 0;
+      _mvAccY = 0;
       _lastMoveT = e.timeStamp.inMilliseconds;
       _setMode(GestureMode.singleFinger);
       _longPressTimer?.cancel();
-      _longPressTimer = Timer(Duration(milliseconds: _longPressMs), _onLongPress);
+      _longPressTimer = Timer(
+        Duration(milliseconds: _longPressMs),
+        _onLongPress,
+      );
     } else if (_fingers.length == 2) {
       _longPressTimer?.cancel();
-      if (_pressing) { _pressing = false; callbacks.onMouseUp?.call(); }
+      if (_pressing) {
+        _pressing = false;
+        callbacks.onMouseUp?.call();
+      }
       // 进入双指检测
       _setMode(GestureMode.idle); // 等待判定
       _detectStart = e.timeStamp.inMilliseconds;
       _twoFingerMovedDist = 0;
       _initialPinchDist = _twoFingerDist();
       _pinchLastDist = _initialPinchDist;
-      _scrFracX = 0; _scrFracY = 0;
-      _accScrX = 0; _accScrY = 0;
+      _scrFracX = 0;
+      _scrFracY = 0;
+      _accScrX = 0;
+      _accScrY = 0;
       _lastScrT = e.timeStamp.inMilliseconds;
-      _scrollTickAccDist = 0; _lastScrollTickT = 0;
+      _scrollTickAccDist = 0;
+      _lastScrollTickT = 0;
     }
   }
 
@@ -167,6 +201,8 @@ class GestureEngine {
     finger.y = e.position.dy;
     final now = e.timeStamp.inMilliseconds;
 
+    if (_ignoreMultiTouchSequence) return;
+
     // ── 单指 ──
     if (_fingers.length == 1) {
       _processSingleFinger(dx, dy, now, e);
@@ -178,8 +214,14 @@ class GestureEngine {
 
     // 更新双指移动距离
     final entries = _fingers.values.toList();
-    final d0 = sqrt(pow(entries[0].x - entries[0].startX, 2) + pow(entries[0].y - entries[0].startY, 2));
-    final d1 = sqrt(pow(entries[1].x - entries[1].startX, 2) + pow(entries[1].y - entries[1].startY, 2));
+    final d0 = sqrt(
+      pow(entries[0].x - entries[0].startX, 2) +
+          pow(entries[0].y - entries[0].startY, 2),
+    );
+    final d1 = sqrt(
+      pow(entries[1].x - entries[1].startX, 2) +
+          pow(entries[1].y - entries[1].startY, 2),
+    );
     _twoFingerMovedDist = max(d0, d1);
 
     // 判定阶段：尚未确定 scroll 或 pinch
@@ -199,6 +241,16 @@ class GestureEngine {
     final finger = _fingers[e.pointer];
     if (finger == null) return;
     final now = e.timeStamp.inMilliseconds;
+
+    if (_ignoreMultiTouchSequence) {
+      _fingers.remove(e.pointer);
+      if (_fingers.isEmpty) {
+        _ignoreMultiTouchSequence = false;
+        _setMode(GestureMode.idle);
+      }
+      return;
+    }
+
     _fingers.remove(e.pointer);
 
     if (_fingers.isEmpty) {
@@ -217,7 +269,8 @@ class GestureEngine {
           break;
         case GestureMode.idle:
           // 双指检测中抬起 → 可能是双指点击
-          if (now - _detectStart < _tapTimeTh && _twoFingerMovedDist < _tapMoveTh) {
+          if (now - _detectStart < _tapTimeTh &&
+              _twoFingerMovedDist < _tapMoveTh) {
             callbacks.onRightClick?.call();
             Haptic.tap();
           }
@@ -234,10 +287,22 @@ class GestureEngine {
 
   void handlePointerCancel(PointerCancelEvent e) {
     _fingers.remove(e.pointer);
+    if (_ignoreMultiTouchSequence) {
+      if (_fingers.isEmpty) {
+        _longPressTimer?.cancel();
+        _stopInertia();
+        _ignoreMultiTouchSequence = false;
+        _setMode(GestureMode.idle);
+      }
+      return;
+    }
     if (_fingers.isEmpty) {
       _longPressTimer?.cancel();
       _stopInertia();
-      if (_pressing) { _pressing = false; callbacks.onMouseUp?.call(); }
+      if (_pressing) {
+        _pressing = false;
+        callbacks.onMouseUp?.call();
+      }
       _setMode(GestureMode.idle);
     }
   }
@@ -248,14 +313,20 @@ class GestureEngine {
 
   void _processSingleFinger(double dx, double dy, int now, PointerMoveEvent e) {
     if (!_moved) {
-      final dist = sqrt(pow(e.position.dx - _startX, 2) + pow(e.position.dy - _startY, 2));
-      if (dist > _th) { _moved = true; _longPressTimer?.cancel(); }
+      final dist = sqrt(
+        pow(e.position.dx - _startX, 2) + pow(e.position.dy - _startY, 2),
+      );
+      if (dist > _th) {
+        _moved = true;
+        _longPressTimer?.cancel();
+      }
     }
     if (!_moved && _mode != GestureMode.drag) return;
 
     final sdx = 0.5 * dx + 0.5 * _prevDx;
     final sdy = 0.5 * dy + 0.5 * _prevDy;
-    _prevDx = sdx; _prevDy = sdy;
+    _prevDx = sdx;
+    _prevDy = sdy;
 
     final dt = max(now - _lastMoveT, 1);
     _lastMoveT = now;
@@ -268,7 +339,8 @@ class GestureEngine {
     final ix = _mvAccX.truncate();
     final iy = _mvAccY.truncate();
     if (ix != 0 || iy != 0) {
-      _mvAccX -= ix; _mvAccY -= iy;
+      _mvAccX -= ix;
+      _mvAccY -= iy;
       callbacks.onMove?.call(ix, iy);
     }
   }
@@ -280,7 +352,7 @@ class GestureEngine {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 双指手势判定（直接匹配网页版 detectGesture()）
+  // 双指手势判定
   // ═══════════════════════════════════════════════════════════════
 
   void _detectTwoFingerGesture(int now) {
@@ -290,7 +362,9 @@ class GestureEngine {
 
     final dCurrent = sqrt(pow(f0.x - f1.x, 2) + pow(f0.y - f1.y, 2));
     final dInitial = _initialPinchDist;
-    final distChange = dInitial > 0 ? (dCurrent - dInitial).abs() / dInitial : 0.0;
+    final distChange = dInitial > 0
+        ? (dCurrent - dInitial).abs() / dInitial
+        : 0.0;
 
     // 中心移动
     final cdx = (f0.x + f1.x) / 2 - (f0.startX + f1.startX) / 2;
@@ -298,7 +372,8 @@ class GestureEngine {
     final centroidDist = sqrt(cdx * cdx + cdy * cdy);
 
     // Pinch: 距离变化 > 8% 且主导
-    final pinchDominant = distChange > _pinchTh &&
+    final pinchDominant =
+        distChange > _pinchTh &&
         (centroidDist < 5 || distChange * dInitial > centroidDist * 0.5);
     if (pinchDominant) {
       _setMode(GestureMode.pinch);
@@ -307,16 +382,22 @@ class GestureEngine {
     }
 
     // Scroll: 两指同向移动且中心移动 > TH
-    final dot = (f0.x - f0.startX) * (f1.x - f1.startX) + (f0.y - f0.startY) * (f1.y - f1.startY);
+    final dot =
+        (f0.x - f0.startX) * (f1.x - f1.startX) +
+        (f0.y - f0.startY) * (f1.y - f1.startY);
     if (dot > 0 && (cdx.abs() > _th || cdy.abs() > _th)) {
       _setMode(GestureMode.scroll);
       // 初始化质心
       final c = _centroid();
       _centroidX = c.$1;
       _centroidY = c.$2;
-      _scrFracX = 0; _scrFracY = 0; _accScrX = 0; _accScrY = 0;
+      _scrFracX = 0;
+      _scrFracY = 0;
+      _accScrX = 0;
+      _accScrY = 0;
       _lastScrT = now;
-      _scrollTickAccDist = 0; _lastScrollTickT = 0;
+      _scrollTickAccDist = 0;
+      _lastScrollTickT = 0;
       return;
     }
 
@@ -326,13 +407,16 @@ class GestureEngine {
       final c = _centroid();
       _centroidX = c.$1;
       _centroidY = c.$2;
-      _scrFracX = 0; _scrFracY = 0; _accScrX = 0; _accScrY = 0;
+      _scrFracX = 0;
+      _scrFracY = 0;
+      _accScrX = 0;
+      _accScrY = 0;
       _lastScrT = now;
     }
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 连续滚动（直接匹配网页版，每次 move 都处理）
+  // 连续滚动（每次 move 都处理）
   // ═══════════════════════════════════════════════════════════════
 
   void _processScroll(int now) {
@@ -361,19 +445,24 @@ class GestureEngine {
     final ix = _scrFracX.truncate();
     final iy = _scrFracY.truncate();
     if (ix != 0 || iy != 0) {
-      _scrFracX -= ix; _scrFracY -= iy;
-      _accScrX += ix; _accScrY += iy;
+      _scrFracX -= ix;
+      _scrFracY -= iy;
+      _accScrX += ix;
+      _accScrY += iy;
 
       // 震动
       final tickDist = sqrt((ix * ix + iy * iy).toDouble());
       _scrollTickAccDist += tickDist;
-      if (_scrollTickAccDist >= _scrollTickDist && now - _lastScrollTickT >= _scrollTickMinMs) {
+      if (_scrollTickAccDist >= _scrollTickDist &&
+          now - _lastScrollTickT >= _scrollTickMinMs) {
         Haptic.scrollTick(min(1.0, _scrollTickAccDist / 200));
-        _scrollTickAccDist = 0; _lastScrollTickT = now;
+        _scrollTickAccDist = 0;
+        _lastScrollTickT = now;
       }
       // 直接发送，不等 rAF（保证跟手）
       callbacks.onScroll?.call(_accScrX, _accScrY);
-      _accScrX = 0; _accScrY = 0;
+      _accScrX = 0;
+      _accScrY = 0;
     }
   }
 
@@ -389,13 +478,15 @@ class GestureEngine {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 连续缩放（直接匹配网页版）
+  // 连续缩放
   // ═══════════════════════════════════════════════════════════════
 
   void _processPinch() {
     final entries = _fingers.values.toList();
     if (entries.length < 2) return;
-    final d = sqrt(pow(entries[0].x - entries[1].x, 2) + pow(entries[0].y - entries[1].y, 2));
+    final d = sqrt(
+      pow(entries[0].x - entries[1].x, 2) + pow(entries[0].y - entries[1].y, 2),
+    );
     if (_pinchLastDist > 0) {
       // 从上次发送点累积到当前的总缩放量
       final ratio = log(d / _pinchLastDist);
@@ -412,7 +503,8 @@ class GestureEngine {
 
   void _startInertia() {
     if (_inertiaVelocity.abs() < _inertiaStopTh) return;
-    _scrFracY = 0; _accScrY = 0;
+    _scrFracY = 0;
+    _accScrY = 0;
     _inertiaTimer?.cancel();
     var lastT = DateTime.now().millisecondsSinceEpoch;
     _inertiaTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
@@ -420,11 +512,15 @@ class GestureEngine {
       final dt = (now - lastT) / 1000.0;
       lastT = now;
       _inertiaVelocity *= pow(_inertiaRate, dt * 60);
-      if (_inertiaVelocity.abs() < _inertiaStopTh) { _stopInertia(); return; }
+      if (_inertiaVelocity.abs() < _inertiaStopTh) {
+        _stopInertia();
+        return;
+      }
       _scrFracY += _inertiaVelocity * dt * 60;
       final iy = _scrFracY.truncate();
       if (iy != 0) {
-        _scrFracY -= iy; _accScrY += iy;
+        _scrFracY -= iy;
+        _accScrY += iy;
         callbacks.onScroll?.call(0, _accScrY);
         _accScrY = 0;
       }
@@ -461,7 +557,9 @@ class GestureEngine {
       callbacks.onClick?.call();
       callbacks.onTapAt?.call(x, y);
       Haptic.tap();
-      _lastTapT = now; _lastTapX = x; _lastTapY = y;
+      _lastTapT = now;
+      _lastTapX = x;
+      _lastTapY = y;
     }
   }
 
@@ -472,7 +570,9 @@ class GestureEngine {
   double _twoFingerDist() {
     final entries = _fingers.values.toList();
     if (entries.length < 2) return 0;
-    final d = sqrt(pow(entries[0].x - entries[1].x, 2) + pow(entries[0].y - entries[1].y, 2));
+    final d = sqrt(
+      pow(entries[0].x - entries[1].x, 2) + pow(entries[0].y - entries[1].y, 2),
+    );
     return d.isFinite ? d : 0;
   }
 

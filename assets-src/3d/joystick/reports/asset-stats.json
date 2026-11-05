@@ -1,0 +1,85 @@
+{
+  "generator": "Blender bpy deterministic build",
+  "blender_version": "5.2.0 LTS",
+  "coordinate_contract": "+Z up; cap diameter normalized to 1.0; JoystickPivot at mechanical pivot; PivotBall seated in JoystickBase",
+  "materials": {
+    "JoystickRubber": {
+      "base_color_srgb": [
+        0.01,
+        0.014,
+        0.022,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.62,
+      "ior": 1.47
+    },
+    "JoystickStem": {
+      "base_color_srgb": [
+        0.004,
+        0.006,
+        0.01,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.4,
+      "ior": 1.47
+    },
+    "JoystickBase": {
+      "base_color_srgb": [
+        0.015,
+        0.02,
+        0.032,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.48,
+      "ior": 1.47
+    }
+  },
+  "stats": {
+    "node_count": 10,
+    "mesh_node_count": 7,
+    "material_count": 3,
+    "vertex_count": 10488,
+    "triangle_count": 20960,
+    "bounding_box": {
+      "min": [
+        -0.5,
+        -0.5,
+        -0.3400000035762787
+      ],
+      "max": [
+        0.5,
+        0.5,
+        1.2403985261917114
+      ]
+    },
+    "cap_max_diameter": 1.0,
+    "pivot": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "external_image_nodes": 0,
+    "removed_grip_geometry": true,
+    "mechanical_parts": [
+      "JoystickBase",
+      "JoystickSocket",
+      "PivotBall",
+      "StickStem",
+      "StemCapConnector",
+      "CapBody",
+      "CapTopInset"
+    ]
+  },
+  "glb_bytes": 416080,
+  "previews": [
+    "E:\\Code\\NexusPad\\assets-src\\3d\\joystick\\previews\\joystick_top.png",
+    "E:\\Code\\NexusPad\\assets-src\\3d\\joystick\\previews\\joystick_side.png",
+    "E:\\Code\\NexusPad\\assets-src\\3d\\joystick\\previews\\joystick_three_quarter.png",
+    "E:\\Code\\NexusPad\\assets-src\\3d\\joystick\\previews\\joystick_tilted.png"
+  ],
+  "source_blend": "E:\\Code\\NexusPad\\assets-src\\3d\\joystick\\nexuspad_joystick.blend",
+  "runtime_glb": "E:\\Code\\NexusPad\\app\\assets\\3d\\nexuspad_joystick.glb"
+}

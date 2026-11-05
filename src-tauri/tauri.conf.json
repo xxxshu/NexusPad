@@ -14,8 +14,11 @@
       {
         "title": "NexusPad",
         "width": 420,
-        "height": 386,
-        "resizable": false,
+        "height": 620,
+        "minWidth": 420,
+        "minHeight": 520,
+        "resizable": true,
+        "maximizable": true,
         "decorations": false,
         "center": true
       }

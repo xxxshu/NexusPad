@@ -14,7 +14,7 @@
 ## 功能
 
 - **触控板** — 单指移动、双指滚动/缩放、点击/双击、长按拖动，本地手势引擎即时响应
-- **键盘** — 实时输入、退格、回车，内置拼音输入法与候选词
+- **键盘** — 实时输入、退格、回车和常用功能键
 - **功能键** — Esc / Tab / Del / 方向键 / Ctrl / Shift / Alt，支持锁定修饰键组合
 - **游戏手柄** — 虚拟 Xbox 手柄（Windows，基于 ViGEmBus），内置多种布局并支持自定义编辑
 - **多种连接** — WiFi（扫码直连）、USB（AOA 低延迟）、BLE
@@ -28,15 +28,15 @@
 
 | 端 | 平台 | 文件 |
 |------|------|------|
-| 桌面端 | Windows 10/11 (x64) | `NexusPad_<版本>_x64-setup.exe` |
-| 手机端 | Android | `NexusPad_<版本>.apk` |
+| 桌面端 | Windows 10/11 (x64) | `NexusPad_0.9.6_x64-setup.exe` |
+| 手机端 | Android | `NexusPad_1.0.0.apk` |
 
 > Linux 端（`.deb`）构建暂时搁置，计划在后续版本恢复。iOS 端规划中。
 
 ## 使用方法
 
 1. 启动桌面端，选择连接模式（默认 WiFi），设置端口（默认 8765），点击「启动」
-2. 打开手机端 App 扫描二维码，或在手机浏览器输入桌面端显示的地址
+2. 打开手机端 App 扫描二维码，或手动输入桌面端显示的 IP 和端口
 3. 在手机上输入 6 位 PIN 配对码
 4. 如已有设备连接，需在电脑端批准新设备
 5. 开始使用
@@ -46,11 +46,11 @@
 ```
 手机端 (Flutter)                      PC 桌面端 (Tauri v2 / Rust)
 ┌──────────────────┐                ┌─────────────────────────────┐
-│  触控板手势引擎   │   WebSocket    │  axum HTTP + WS Server      │
-│  OSK 键盘 + 拼音  │ ◀── JSON ───▶ │  ├─ 鼠标/键盘模拟 (enigo)   │
-│  功能键面板       │   或 TLV       │  ├─ 剪贴板 (arboard)        │
-│  游戏手柄 UI     │   二进制帧     │  ├─ IME 状态管理 (平台 API)  │
-│  PIN 认证        │                │  └─ 虚拟手柄 (ViGEmBus)     │
+│  触控板手势引擎   │   WebSocket    │  axum WebSocket Server       │
+│  屏幕键盘         │ ◀── JSON ───▶ │  ├─ 鼠标/键盘模拟 (enigo)   │
+│  功能键面板       │   或 TLV       │  ├─ IME 状态管理 (平台 API)  │
+│  游戏手柄 UI     │   二进制帧     │  └─ 虚拟手柄 (ViGEmBus)     │
+│  PIN 认证        │                │                             │
 │                  │  WiFi/USB/BLE  │                             │
 │  统一传输抽象     │ ◀───────────▶ │  Tauri 桌面 GUI (React)     │
 │  (TransportChannel)               │   服务启停 · QR/PIN · 设置  │
@@ -67,13 +67,11 @@
 | 桌面框架 | Tauri v2 |
 | 后端语言 | Rust (tokio + axum) |
 | 输入模拟 | enigo（跨平台） |
-| 剪贴板 | arboard |
 | 虚拟手柄 | vigem-client (ViGEmBus) |
 | USB / BLE | rusb / windows WinRT |
 | 二维码 | qrcode |
 | 手机端 | Flutter (Dart) |
 | 桌面端 UI | Vite + React + TypeScript |
-| 浏览器端（备用） | 原生 HTML / CSS / JS |
 
 ## 从源码构建
 
@@ -118,20 +116,18 @@ NexusPad/
 │       ├── transport/       # 传输抽象: WebSocket / USB / BLE
 │       ├── codec/           # TLV 二进制编解码
 │       ├── utils/           # 手势引擎 · 震动反馈
-│       ├── models/          # 控制模式 · 手柄布局 · 协议
-│       └── widgets/         # 手柄控件 · 顶栏
-│
-├── frontend/                # 浏览器备用前端 (原生 HTML/JS + 拼音词库)
+│       ├── models/          # 手柄布局 · 协议
+│       └── services/        # 连接状态 · 原生桥 · 震动 · 刷新率
 │
 ├── src-tauri/               # PC 桌面端 (Rust + Tauri v2)
 │   ├── src/
 │   │   ├── main.rs / lib.rs # 入口 + Tauri 命令 + 系统托盘
-│   │   ├── server.rs        # HTTP + WebSocket 服务，PIN 认证状态机
+│   │   ├── server.rs        # WebSocket 服务，PIN 认证状态机
 │   │   ├── input.rs         # 跨平台鼠标/键盘/滚动模拟
 │   │   ├── protocol.rs      # 消息协议
 │   │   ├── codec.rs         # TLV 编解码
 │   │   ├── gamepad.rs       # ViGEmBus 虚拟手柄
-│   │   ├── usb.rs / debug_usb.rs   # USB AOA 连接 + 驱动诊断
+│   │   ├── usb.rs / usb_winusb.rs  # USB AOA 连接 + WinUSB 快速路径
 │   │   ├── ble.rs           # BLE GATT 服务端
 │   │   ├── config.rs        # 配置持久化
 │   │   └── platform/        # Win/Mac/Linux IME 状态读取与切换

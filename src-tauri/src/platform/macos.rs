@@ -50,21 +50,21 @@ const K_CAPS_LOCK: CGKeyCode = 0x39;
 fn key_name_to_cgkeycode(name: &str) -> Option<CGKeyCode> {
     let lower = name.trim().to_lowercase();
     match lower.as_str() {
-        "shift" | "lshift" => Some(0x38),      // kVK_Shift
-        "rshift" => Some(0x3C),                 // kVK_RightShift
+        "shift" | "lshift" => Some(0x38),           // kVK_Shift
+        "rshift" => Some(0x3C),                     // kVK_RightShift
         "ctrl" | "lctrl" | "control" => Some(0x3B), // kVK_Control
-        "rctrl" => Some(0x3E),                  // kVK_RightControl
-        "alt" | "option" | "lalt" => Some(0x3A), // kVK_Option
-        "roption" | "ralt" => Some(0x3D),       // kVK_RightOption
-        "cmd" | "command" | "meta" => Some(0x37), // kVK_Command
-        "space" => Some(0x31),                  // kVK_Space
-        "capslock" | "caps_lock" => Some(0x39), // kVK_CapsLock
+        "rctrl" => Some(0x3E),                      // kVK_RightControl
+        "alt" | "option" | "lalt" => Some(0x3A),    // kVK_Option
+        "roption" | "ralt" => Some(0x3D),           // kVK_RightOption
+        "cmd" | "command" | "meta" => Some(0x37),   // kVK_Command
+        "space" => Some(0x31),                      // kVK_Space
+        "capslock" | "caps_lock" => Some(0x39),     // kVK_CapsLock
         "tab" => Some(0x30),
         "enter" | "return" => Some(0x24),
         "escape" | "esc" => Some(0x35),
         "backspace" => Some(0x33),
         "delete" | "del" => Some(0x75),
-        "insert" | "ins" => Some(0x72),         // kVK_Help
+        "insert" | "ins" => Some(0x72), // kVK_Help
         "home" => Some(0x73),
         "end" => Some(0x77),
         "pageup" | "page_up" => Some(0x74),
@@ -73,23 +73,48 @@ fn key_name_to_cgkeycode(name: &str) -> Option<CGKeyCode> {
         "down" => Some(0x7D),
         "left" => Some(0x7B),
         "right" => Some(0x7C),
-        "f1" => Some(0x7A), "f2" => Some(0x78), "f3" => Some(0x63),
-        "f4" => Some(0x76), "f5" => Some(0x60), "f6" => Some(0x61),
-        "f7" => Some(0x62), "f8" => Some(0x64), "f9" => Some(0x65),
-        "f10" => Some(0x6D), "f11" => Some(0x67), "f12" => Some(0x6F),
+        "f1" => Some(0x7A),
+        "f2" => Some(0x78),
+        "f3" => Some(0x63),
+        "f4" => Some(0x76),
+        "f5" => Some(0x60),
+        "f6" => Some(0x61),
+        "f7" => Some(0x62),
+        "f8" => Some(0x64),
+        "f9" => Some(0x65),
+        "f10" => Some(0x6D),
+        "f11" => Some(0x67),
+        "f12" => Some(0x6F),
         // Single letters a-z
         c if c.len() == 1 => {
             let ch = c.chars().next().unwrap();
             match ch {
-                'a' => Some(0x00), 'b' => Some(0x0B), 'c' => Some(0x08),
-                'd' => Some(0x02), 'e' => Some(0x0E), 'f' => Some(0x03),
-                'g' => Some(0x05), 'h' => Some(0x04), 'i' => Some(0x22),
-                'j' => Some(0x26), 'k' => Some(0x28), 'l' => Some(0x25),
-                'm' => Some(0x2E), 'n' => Some(0x2D), 'o' => Some(0x1F),
-                'p' => Some(0x23), 'q' => Some(0x0C), 'r' => Some(0x0F),
-                's' => Some(0x01), 't' => Some(0x11), 'u' => Some(0x20),
-                'v' => Some(0x09), 'w' => Some(0x0D), 'x' => Some(0x07),
-                'y' => Some(0x10), 'z' => Some(0x06),
+                'a' => Some(0x00),
+                'b' => Some(0x0B),
+                'c' => Some(0x08),
+                'd' => Some(0x02),
+                'e' => Some(0x0E),
+                'f' => Some(0x03),
+                'g' => Some(0x05),
+                'h' => Some(0x04),
+                'i' => Some(0x22),
+                'j' => Some(0x26),
+                'k' => Some(0x28),
+                'l' => Some(0x25),
+                'm' => Some(0x2E),
+                'n' => Some(0x2D),
+                'o' => Some(0x1F),
+                'p' => Some(0x23),
+                'q' => Some(0x0C),
+                'r' => Some(0x0F),
+                's' => Some(0x01),
+                't' => Some(0x11),
+                'u' => Some(0x20),
+                'v' => Some(0x09),
+                'w' => Some(0x0D),
+                'x' => Some(0x07),
+                'y' => Some(0x10),
+                'z' => Some(0x06),
                 ' ' => Some(0x31),
                 _ => None,
             }
@@ -153,11 +178,8 @@ unsafe fn get_tis_string_property(
     property_name: &str,
 ) -> Option<String> {
     let c_name = std::ffi::CString::new(property_name).ok()?;
-    let cf_key = CFStringCreateWithCString(
-        std::ptr::null(),
-        c_name.as_ptr(),
-        K_CF_STRING_ENCODING_UTF8,
-    );
+    let cf_key =
+        CFStringCreateWithCString(std::ptr::null(), c_name.as_ptr(), K_CF_STRING_ENCODING_UTF8);
     if cf_key.is_null() {
         return None;
     }
@@ -223,10 +245,7 @@ impl PlatformHandler for MacosHandler {
                 return "EN".to_string();
             }
 
-            let source_id = get_tis_string_property(
-                source,
-                "TISPropertyInputSourceID",
-            );
+            let source_id = get_tis_string_property(source, "TISPropertyInputSourceID");
             CFRelease(source as CFTypeRef);
 
             match source_id {
@@ -266,21 +285,13 @@ impl PlatformHandler for MacosHandler {
 
         // Default on macOS: simulate CapsLock press+release
         unsafe {
-            let key_down = CGEventCreateKeyboardEvent(
-                std::ptr::null(),
-                K_CAPS_LOCK,
-                true,
-            );
+            let key_down = CGEventCreateKeyboardEvent(std::ptr::null(), K_CAPS_LOCK, true);
             if !key_down.is_null() {
                 CGEventPost(KCG_HID_EVENT_TAP, key_down);
                 CFRelease(key_down as CFTypeRef);
             }
 
-            let key_up = CGEventCreateKeyboardEvent(
-                std::ptr::null(),
-                K_CAPS_LOCK,
-                false,
-            );
+            let key_up = CGEventCreateKeyboardEvent(std::ptr::null(), K_CAPS_LOCK, false);
             if !key_up.is_null() {
                 CGEventPost(KCG_HID_EVENT_TAP, key_up);
                 CFRelease(key_up as CFTypeRef);

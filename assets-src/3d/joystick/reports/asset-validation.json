@@ -1,0 +1,101 @@
+{
+  "status": "pass",
+  "checks": {
+    "public_nodes_present": true,
+    "hierarchy_matches_contract": true,
+    "pivot_neutral": true,
+    "no_image_texture_nodes": true,
+    "glb_images_empty": true,
+    "glb_textures_empty": true,
+    "glb_has_no_cameras": true,
+    "glb_has_no_animations": true,
+    "glb_public_nodes_present": true,
+    "mesh_has_no_zero_area_faces": true,
+    "grip_geometry_removed": true
+  },
+  "blend": "E:\\Code\\NexusPad\\assets-src\\3d\\joystick\\nexuspad_joystick.blend",
+  "glb": "E:\\Code\\NexusPad\\app\\assets\\3d\\nexuspad_joystick.glb",
+  "glb_bytes": 416080,
+  "glb_nodes": [
+    "JoystickSocket",
+    "JoystickBase",
+    "PivotBall",
+    "CapBody",
+    "CapTopInset",
+    "StemCapConnector",
+    "StickCap",
+    "StickStem",
+    "JoystickPivot",
+    "JoystickRoot"
+  ],
+  "scene_runtime_nodes": [
+    "JoystickRoot",
+    "JoystickPivot",
+    "StickStem",
+    "StickCap",
+    "StemCapConnector",
+    "CapTopInset",
+    "CapBody",
+    "PivotBall",
+    "JoystickBase",
+    "JoystickSocket"
+  ],
+  "mesh_stats": {
+    "StickStem": {
+      "vertices": 578,
+      "polygons": 672,
+      "triangles": 1152,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    },
+    "StemCapConnector": {
+      "vertices": 482,
+      "polygons": 576,
+      "triangles": 960,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    },
+    "CapTopInset": {
+      "vertices": 3250,
+      "polygons": 3360,
+      "triangles": 6496,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    },
+    "CapBody": {
+      "vertices": 2688,
+      "polygons": 2688,
+      "triangles": 5376,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    },
+    "PivotBall": {
+      "vertices": 674,
+      "polygons": 768,
+      "triangles": 1344,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    },
+    "JoystickBase": {
+      "vertices": 1280,
+      "polygons": 1280,
+      "triangles": 2560,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    },
+    "JoystickSocket": {
+      "vertices": 1536,
+      "polygons": 1536,
+      "triangles": 3072,
+      "nonmanifold_edges": 0,
+      "zero_area_faces": 0
+    }
+  },
+  "triangle_count": 20960,
+  "nonmanifold_edges": 0,
+  "image_texture_nodes": [],
+  "gltf_images": [],
+  "gltf_textures": [],
+  "gltf_cameras": [],
+  "gltf_animations": []
+}

@@ -1,12 +1,22 @@
-import { motion, AnimatePresence } from "motion/react";
+import { motion } from "motion/react";
+import type { ConnectionPhase } from "./UsbSessionButton";
+import { useI18n } from "../i18n";
 
 interface StatusIndicatorProps {
-  connected?: boolean;
+  phase?: ConnectionPhase;
   deviceName?: string;
 }
 
-export function StatusIndicator({ connected = false, deviceName }: StatusIndicatorProps) {
-  const displayName = deviceName || "设备";
+export function StatusIndicator({ phase = "disconnected", deviceName }: StatusIndicatorProps) {
+  const { t } = useI18n();
+  const connected = phase === "connected";
+  const ready = phase === "ready";
+  const connecting = phase === "connecting";
+  const displayName = deviceName || t("device");
+  const dotColor = connected ? "#22c55e" : ready ? "#f59e0b" : connecting ? "#3283FF" : "#e53e3e";
+  const statusText = connected ? t("connected") : ready ? t("ready") : connecting ? t("connecting") : t("disconnected");
+  const statusColor = connected ? "#0062AB" : ready ? "#b45309" : connecting ? "#0062AB" : "#e53e3e";
+  const stateText = connected ? t("activeState") : ready ? t("readyState") : connecting ? t("connectingState") : t("idleState");
 
   return (
     <div
@@ -28,11 +38,11 @@ export function StatusIndicator({ connected = false, deviceName }: StatusIndicat
             width: 10,
             height: 10,
             borderRadius: "50%",
-            background: connected ? "#22c55e" : "#e53e3e",
+            background: dotColor,
             transition: "background 0.4s",
           }}
         />
-        {connected && (
+        {phase !== "disconnected" && (
           <motion.div
             animate={{ scale: [1, 1.9, 1], opacity: [0.5, 0, 0.5] }}
             transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
@@ -40,31 +50,22 @@ export function StatusIndicator({ connected = false, deviceName }: StatusIndicat
               position: "absolute",
               inset: 0,
               borderRadius: "50%",
-              background: "rgba(34,197,94,0.45)",
+              background: connected ? "rgba(34,197,94,0.45)" : connecting ? "rgba(50,131,255,0.35)" : "rgba(245,158,11,0.35)",
             }}
           />
         )}
       </div>
 
       {/* text */}
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={connected ? "on" : "off"}
-          initial={{ opacity: 0, x: 4 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -4 }}
-          transition={{ duration: 0.2 }}
-          style={{ display: "flex", alignItems: "center", gap: 5, fontFamily: "system-ui, sans-serif" }}
-        >
-          <span style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>{displayName}</span>
-          <span style={{ color: connected ? "#0062AB" : "#e53e3e", fontSize: 13, transition: "color 0.4s" }}>
-            {connected ? "连接成功" : "未连接"}
-          </span>
-        </motion.div>
-      </AnimatePresence>
+      <div style={{ display: "flex", alignItems: "center", gap: 5, fontFamily: "system-ui, sans-serif" }}>
+        <span style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>{displayName}</span>
+        <span style={{ color: statusColor, fontSize: 13, transition: "color 0.2s" }}>
+          {statusText}
+        </span>
+      </div>
 
       <div style={{ marginLeft: "auto", color: "#c5dff0", fontSize: 11, letterSpacing: "0.06em", fontFamily: "system-ui" }}>
-        {connected ? "ACTIVE" : "IDLE"}
+        {stateText}
       </div>
     </div>
   );

@@ -1,8 +1,7 @@
-use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 
+use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::ConnectInfo;
 use axum::extract::State as AxumState;
@@ -11,34 +10,54 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, Mutex, oneshot};
 use serde_json;
-use anyhow::Result;
 use tauri::Emitter;
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tracing::{info, warn};
 
-use crate::gamepad::GamepadManager;
+use crate::codec::{
+    GamepadStateBinary, MotionSampleV1, TlvFrame, TouchSampleV1, UdpFastPacketV1, FRAME_GAMEPAD,
+    FRAME_HEARTBEAT, FRAME_MOTION, FRAME_RUMBLE, FRAME_TOUCH,
+};
+use crate::gamepad::{GamepadManager, RumbleSink};
 use crate::input::InputSimulator;
+use crate::perf::{
+    DiagnosticsSnapshot, GamepadMetrics, GamepadMetricsSnapshot, MotionDiagnostics, SequenceGuard,
+};
 use crate::platform::{self, PlatformHandler};
 use crate::protocol::{ClientMessage, ClientMsg, ServerMsg};
 
-/// Frontend files embedded in the binary at compile time
-#[derive(Clone)]
-struct EmbeddedFile {
-    content: &'static [u8],
-    mime: &'static str,
+pub const SESSION_USB: &str = "usb";
+pub const SESSION_BLE: &str = "ble";
+
+/// 会话复位原因：决定 `device-disconnected` 事件的 `by_stop` 语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetReason {
+    /// 服务 STOP（终端帧已由 `stop_server_cmd` 先行发送）。
+    ServerStop,
+    /// 传输/会话自身结束（EOF、对端断开、读错误、看门狗超时等）。
+    SessionEnd,
 }
 
-fn embedded_frontend() -> HashMap<&'static str, EmbeddedFile> {
-    let mut m: HashMap<&'static str, EmbeddedFile> = HashMap::new();
-    m.insert("", EmbeddedFile { content: include_bytes!("../../frontend/index.html"), mime: "text/html; charset=utf-8" });
-    m.insert("index.html", EmbeddedFile { content: include_bytes!("../../frontend/index.html"), mime: "text/html; charset=utf-8" });
-    m.insert("style.css", EmbeddedFile { content: include_bytes!("../../frontend/style.css"), mime: "text/css; charset=utf-8" });
-    m.insert("app.js", EmbeddedFile { content: include_bytes!("../../frontend/app.js"), mime: "application/javascript; charset=utf-8" });
-    m.insert("pinyin-dict.js", EmbeddedFile { content: include_bytes!("../../frontend/pinyin-dict.js"), mime: "application/javascript; charset=utf-8" });
-    m.insert("iconfont/iconfont.js", EmbeddedFile { content: include_bytes!("../../frontend/iconfont/iconfont.js"), mime: "application/javascript; charset=utf-8" });
-    m
+struct OwnedGamepad {
+    manager: GamepadManager,
+    owner: Option<String>,
+}
+
+struct UdpFastSession {
+    owner: SocketAddr,
+    token: [u8; 16],
+    sequence: SequenceGuard,
+}
+
+impl OwnedGamepad {
+    fn new() -> Self {
+        Self {
+            manager: GamepadManager::new(),
+            owner: None,
+        }
+    }
 }
 
 /// Shared server state
@@ -61,13 +80,15 @@ pub struct ServerState {
     /// PIN code for authentication (wrapped in Mutex for interior mutability)
     pub pin: Mutex<String>,
     pub event_tx: broadcast::Sender<String>,
-    pub frontend_dir: PathBuf,
     /// Tauri app handle for emitting events to the GUI
     pub app_handle: Option<tauri::AppHandle>,
     /// Last known IME status (for background monitor diff)
     pub last_ime_status: Arc<Mutex<String>>,
     /// Virtual gamepad manager (ViGEmBus)
-    pub gamepad: Arc<Mutex<GamepadManager>>,
+    gamepad: Arc<StdMutex<OwnedGamepad>>,
+    udp_fast_session: Arc<StdMutex<Option<UdpFastSession>>>,
+    udp_fast_port: Arc<StdMutex<Option<u16>>>,
+    diagnostics: Arc<StdMutex<MotionDiagnostics>>,
     /// Active USB controller sender (for writing TLV frames to USB device)
     pub active_usb: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>,
     /// Connected USB device name
@@ -76,6 +97,12 @@ pub struct ServerState {
     pub active_ble: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>,
     /// Connected BLE device name
     pub ble_device_name: Arc<Mutex<Option<String>>>,
+    /// USB 会话代际：每次 `handle_aoa_device` 建立新会话时递增。
+    /// 旧会话泄漏任务/迟到的 confirm 与清理必须携带各自代际并通过
+    /// `is_current_usb_session` 校验，防止污染新会话（问题 7）。
+    pub usb_session_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// 手柄端到端指标（真实回报率 + 输入延迟），三传输共用。
+    pub gamepad_metrics: Arc<StdMutex<GamepadMetrics>>,
 }
 
 /// Generate a random 6-digit PIN
@@ -88,7 +115,6 @@ fn generate_pin() -> String {
 impl ServerState {
     pub fn new(
         input: InputSimulator,
-        frontend_dir: PathBuf,
         ime_toggle_key: Option<String>,
         app_handle: Option<tauri::AppHandle>,
     ) -> Self {
@@ -104,15 +130,352 @@ impl ServerState {
             connecting_addr: Arc::new(Mutex::new(None)),
             pin: Mutex::new(generate_pin()),
             event_tx,
-            frontend_dir,
             app_handle,
             last_ime_status: Arc::new(Mutex::new("EN".to_string())),
-            gamepad: Arc::new(Mutex::new(GamepadManager::new())),
+            gamepad: Arc::new(StdMutex::new(OwnedGamepad::new())),
+            udp_fast_session: Arc::new(StdMutex::new(None)),
+            udp_fast_port: Arc::new(StdMutex::new(None)),
+            diagnostics: Arc::new(StdMutex::new(MotionDiagnostics::new())),
             active_usb: Arc::new(Mutex::new(None)),
             usb_device_name: Arc::new(Mutex::new(None)),
             active_ble: Arc::new(Mutex::new(None)),
             ble_device_name: Arc::new(Mutex::new(None)),
+            usb_session_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            gamepad_metrics: Arc::new(StdMutex::new(GamepadMetrics::new())),
         }
+    }
+
+    fn gamepad_lock(&self) -> StdMutexGuard<'_, OwnedGamepad> {
+        self.gamepad
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    async fn rumble_sink_for(&self, addr: &str) -> Option<RumbleSink> {
+        if addr == SESSION_USB {
+            let tx = self.active_usb.lock().await.clone()?;
+            return Some(Arc::new(move |payload| {
+                tx.send(
+                    TlvFrame {
+                        frame_type: FRAME_RUMBLE,
+                        payload: payload.encode(),
+                    }
+                    .encode(),
+                )
+                .is_ok()
+            }));
+        }
+
+        if addr == SESSION_BLE {
+            let tx = self.active_ble.lock().await.clone()?;
+            return Some(Arc::new(move |payload| {
+                tx.send(
+                    TlvFrame {
+                        frame_type: FRAME_RUMBLE,
+                        payload: payload.encode(),
+                    }
+                    .encode(),
+                )
+                .is_ok()
+            }));
+        }
+
+        let expected_addr = addr.parse::<SocketAddr>().ok()?;
+        let active = self.active_ws.lock().await;
+        let (active_addr, tx) = active.as_ref()?;
+        if *active_addr != expected_addr {
+            return None;
+        }
+        let tx = tx.clone();
+        Some(Arc::new(move |payload| {
+            let frame = TlvFrame {
+                frame_type: FRAME_RUMBLE,
+                payload: payload.encode(),
+            }
+            .encode();
+            tx.send(Message::Binary(frame.into())).is_ok()
+        }))
+    }
+
+    pub fn destroy_gamepad(&self) {
+        let mut gamepad = self.gamepad_lock();
+        gamepad.manager.destroy();
+        gamepad.owner = None;
+        drop(gamepad);
+        self.reset_diagnostics();
+    }
+
+    pub fn destroy_gamepad_for(&self, addr: &str) -> bool {
+        let mut gamepad = self.gamepad_lock();
+        if gamepad.owner.as_deref() != Some(addr) {
+            return false;
+        }
+        gamepad.manager.destroy();
+        gamepad.owner = None;
+        drop(gamepad);
+        self.reset_diagnostics();
+        true
+    }
+
+    pub fn release_gamepad_for_owner_switch(&self, next_owner: &str) -> bool {
+        let mut gamepad = self.gamepad_lock();
+        if gamepad.owner.is_none() || gamepad.owner.as_deref() == Some(next_owner) {
+            return false;
+        }
+        gamepad.manager.destroy();
+        gamepad.owner = None;
+        drop(gamepad);
+        self.reset_diagnostics();
+        true
+    }
+
+    /// 统一、幂等的会话复位入口（三种传输共用）。
+    ///
+    /// 职责：
+    /// 1. 关闭并释放 WebSocket 控制器槽位；
+    /// 2. 释放 USB / BLE 发送槽位；
+    /// 3. 清空三种设备名与 `connected_device`（桌面 UI 据此回到 `START/就绪`）；
+    /// 4. 销毁虚拟手柄并清空 owner；
+    /// 5. 发出 `device-disconnected` GUI 事件与日志。
+    ///
+    /// 重复调用安全：所有清空操作对 `None` 幂等。旧会话迟到的清理由调用方
+    /// 通过 session generation 保证不会误清新会话（见 `usb.rs`）。
+    ///
+    /// `recovering`：BLE 服务在客户端断开后仍保持广播（等待重新连接），
+    /// 此时 GUI 事件携带 `recovering: true`，UI 保持服务运行并回到等待状态。
+    pub async fn reset_session(
+        &self,
+        reason: ResetReason,
+        device_name: Option<&str>,
+        recovering: bool,
+    ) -> bool {
+        let mut cleared = false;
+
+        // 1. 关闭并释放 WS 控制器槽位
+        if let Some((_, tx)) = self.active_ws.lock().await.take() {
+            let _ = tx.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1000,
+                reason: "session reset".into(),
+            })));
+            cleared = true;
+        }
+
+        // 2. 释放 USB / BLE 槽位
+        if self.active_usb.lock().await.take().is_some() {
+            cleared = true;
+        }
+        if self.active_ble.lock().await.take().is_some() {
+            cleared = true;
+        }
+
+        // 3. 清空设备名与连接状态
+        if self.usb_device_name.lock().await.take().is_some() {
+            cleared = true;
+        }
+        if self.ble_device_name.lock().await.take().is_some() {
+            cleared = true;
+        }
+        if self.connected_device.lock().await.take().is_some() {
+            cleared = true;
+        }
+
+        // 4. 销毁虚拟手柄（幂等）
+        self.destroy_gamepad();
+
+        // 5. GUI 事件与日志
+        let by_stop = matches!(reason, ResetReason::ServerStop);
+        self.emit_gui_event(
+            "device-disconnected",
+            serde_json::json!({
+                "device_name": device_name.unwrap_or(""),
+                "by_stop": by_stop,
+                "recovering": recovering,
+            }),
+        );
+        self.send_event(match reason {
+            ResetReason::ServerStop => "连接已复位（服务停止）".to_string(),
+            ResetReason::SessionEnd => "连接已复位（会话结束）".to_string(),
+        });
+
+        cleared
+    }
+
+    pub fn handle_usb_gamepad_binary(&self, gp: &GamepadStateBinary, addr: &str) {
+        let mut gamepad = self.gamepad_lock();
+        if gamepad.owner.as_deref() != Some(addr) {
+            return;
+        }
+        self.gamepad_metrics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_frame(gp, "usb");
+        match gamepad.manager.update_binary(gp) {
+            Err(e) => {
+                warn!("USB gamepad fast-path update error from {}: {}", addr, e);
+            }
+            Ok(()) => {}
+        }
+    }
+
+    pub fn handle_motion_binary(&self, motion: &MotionSampleV1, addr: &str) {
+        let mut gamepad = self.gamepad_lock();
+        if gamepad.owner.as_deref() != Some(addr) {
+            return;
+        }
+        let accepted = match gamepad.manager.update_motion(motion) {
+            Ok(value) => value,
+            Err(error) => {
+                if rand::random::<u8>() < 5 {
+                    warn!("Motion update error from {}: {}", addr, error);
+                }
+                false
+            }
+        };
+        drop(gamepad);
+        if accepted {
+            let (transport, fallback) = match addr {
+                SESSION_USB => ("usb", false),
+                SESSION_BLE => ("ble", false),
+                _ => ("websocket-fallback", true),
+            };
+            self.diagnostics
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .record_motion(motion, transport, fallback);
+        }
+    }
+
+    pub fn handle_touch_binary(&self, touch: &TouchSampleV1, addr: &str) {
+        let mut gamepad = self.gamepad_lock();
+        if gamepad.owner.as_deref() != Some(addr) {
+            return;
+        }
+        if let Err(error) = gamepad.manager.update_touch(touch) {
+            if rand::random::<u8>() < 5 {
+                warn!("Touch update error from {}: {}", addr, error);
+            }
+        }
+    }
+
+    fn handle_fast_snapshots(
+        &self,
+        gamepad_state: Option<GamepadStateBinary>,
+        motion: Option<MotionSampleV1>,
+        touch: Option<TouchSampleV1>,
+        owner: &str,
+    ) {
+        let mut gamepad = self.gamepad_lock();
+        if gamepad.owner.as_deref() != Some(owner) {
+            return;
+        }
+        let mut accepted_motion = None;
+        if let Some(state) = gamepad_state {
+            if let Err(error) = gamepad.manager.update_binary(&state) {
+                warn!("UDP gamepad update error from {}: {}", owner, error);
+            }
+        }
+        if let Some(sample) = motion {
+            match gamepad.manager.update_motion(&sample) {
+                Ok(true) => accepted_motion = Some(sample),
+                Ok(false) => {}
+                Err(error) => warn!("UDP motion update error from {}: {}", owner, error),
+            }
+        }
+        if let Some(sample) = touch {
+            if let Err(error) = gamepad.manager.update_touch(&sample) {
+                warn!("UDP touch update error from {}: {}", owner, error);
+            }
+        }
+        drop(gamepad);
+        if let Some(sample) = accepted_motion {
+            self.diagnostics
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .record_motion(&sample, "wifi-udp", false);
+        }
+    }
+
+    pub fn reset_diagnostics(&self) {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .reset();
+    }
+
+    pub fn start_diagnostics_session(&self) {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .reset_measurements();
+    }
+
+    fn set_ble_diagnostics(&self, mtu: Option<u16>, phy: Option<String>) {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .set_ble_link(mtu, phy);
+    }
+
+    pub fn diagnostics_snapshot(&self) -> DiagnosticsSnapshot {
+        let submit_count = self.gamepad_lock().manager.submit_count();
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot(submit_count)
+    }
+
+    pub fn gamepad_metrics_snapshot(&self) -> GamepadMetricsSnapshot {
+        self.gamepad_metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot()
+    }
+
+    pub fn reset_gamepad_metrics(&self) {
+        self.gamepad_metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .reset();
+    }
+
+    /// 当前虚拟手柄类型（诊断面板显示），无会话时为 "none"。
+    pub fn gamepad_kind_name(&self) -> &'static str {
+        self.gamepad_lock().manager.kind_name()
+    }
+
+    fn activate_udp_fast_session(&self, owner: SocketAddr) {
+        *self
+            .udp_fast_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(UdpFastSession {
+            owner,
+            token: rand::random(),
+            sequence: SequenceGuard::default(),
+        });
+    }
+
+    fn clear_udp_fast_session(&self, owner: SocketAddr) {
+        let mut session = self
+            .udp_fast_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if session
+            .as_ref()
+            .is_some_and(|session| session.owner == owner)
+        {
+            *session = None;
+        }
+    }
+
+    fn udp_fast_config(&self, owner: &str) -> Option<(u16, String)> {
+        let owner = owner.parse::<SocketAddr>().ok()?;
+        let port = (*self.udp_fast_port.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let session = self
+            .udp_fast_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let session = session.as_ref().filter(|session| session.owner == owner)?;
+        Some((port, hex_token(&session.token)))
     }
 
     pub fn send_event(&self, msg: String) {
@@ -166,8 +529,12 @@ impl ServerState {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
             // Only poll when there's an active controller
-            let has_active = self.active_ws.lock().await.is_some();
-            if !has_active { continue; }
+            let has_active = self.active_ws.lock().await.is_some()
+                || self.active_usb.lock().await.is_some()
+                || self.active_ble.lock().await.is_some();
+            if !has_active {
+                continue;
+            }
 
             let current = self.platform.get_ime_status();
             let mut last = self.last_ime_status.lock().await;
@@ -201,9 +568,8 @@ pub fn is_proot() -> bool {
 /// Virtual / VPN interface prefixes — the phone cannot reach addresses on
 /// these interfaces. Includes both Linux and Windows VPN adapter names.
 const VIRTUAL_PREFIXES: &[&str] = &[
-    "lo", "tun", "tap", "wg", "docker", "veth", "br-", "virbr",
-    "vgate", "rmnet", "dummy", "bond", "team", "vboxnet", "vmnet",
-    "ztr", "ham", "ppp", "sstp", "vpn",
+    "lo", "tun", "tap", "wg", "docker", "veth", "br-", "virbr", "vgate", "rmnet", "dummy", "bond",
+    "team", "vboxnet", "vmnet", "ztr", "ham", "ppp", "sstp", "vpn",
 ];
 
 /// Check if an IPv4 address string is in RFC 1918 private ranges:
@@ -260,9 +626,9 @@ pub fn get_local_ip() -> String {
                 let addrs = local_ip_address::list_afinet_netifas().ok()?;
                 let udp_ref = udp_ip.as_deref();
                 let mut preferred_private = None; // wlan/eth + RFC 1918
-                let mut any_private = None;        // non-virtual + RFC 1918
-                let mut preferred_any = None;      // wlan/eth + any IP
-                let mut any_non_virtual = None;    // non-virtual + any IP
+                let mut any_private = None; // non-virtual + RFC 1918
+                let mut preferred_any = None; // wlan/eth + any IP
+                let mut any_non_virtual = None; // non-virtual + any IP
                 for (name, ip) in &addrs {
                     if let std::net::IpAddr::V4(v4) = ip {
                         let s = v4.to_string();
@@ -273,9 +639,7 @@ pub fn get_local_ip() -> String {
                         let is_preferred = lower.starts_with("wlan")
                             || lower.starts_with("eth")
                             || lower.starts_with("wi-fi");
-                        let is_virtual = VIRTUAL_PREFIXES
-                            .iter()
-                            .any(|p| lower.starts_with(p));
+                        let is_virtual = VIRTUAL_PREFIXES.iter().any(|p| lower.starts_with(p));
                         let is_private = is_rfc1918_private(&s);
 
                         // If UDP IP matches a real (non-virtual) interface AND
@@ -302,9 +666,7 @@ pub fn get_local_ip() -> String {
                 // Only return a candidate if it has a private IP (safe for LAN).
                 // Non-private IPs (e.g. 198.18.0.x from proxy Fake-IP) are NOT
                 // reachable from the phone.
-                preferred_private
-                    .or(any_private)
-                    .map(|ip| (ip, false))
+                preferred_private.or(any_private).map(|ip| (ip, false))
             })();
             let _ = tx.send(result);
         });
@@ -360,7 +722,7 @@ fn ip_addr_local_ip() -> Option<String> {
 
     // Priority ranking — only RFC 1918 private IPs are considered safe.
     let mut preferred_private = None; // wlan/eth + private
-    let mut any_private = None;       // non-virtual + private
+    let mut any_private = None; // non-virtual + private
     for (iface, ip) in &candidates {
         let is_preferred = iface.starts_with("wlan")
             || iface.starts_with("eth")
@@ -393,97 +755,151 @@ fn udp_local_ip_fast() -> Option<String> {
 
 /// Generate QR code as SVG
 pub fn generate_qr_svg(url: &str) -> String {
-    use qrcode::QrCode;
     use qrcode::render::svg;
+    use qrcode::QrCode;
 
     let code = QrCode::new(url.as_bytes()).unwrap();
-    code.render::<svg::Color>()
-        .min_dimensions(200, 200)
-        .build()
+    code.render::<svg::Color>().min_dimensions(200, 200).build()
 }
 
-/// Start the HTTP + WebSocket server
+fn hex_token(token: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(32);
+    for byte in token {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+fn decode_udp_fast_frames(
+    frames: &[u8],
+) -> Option<(
+    Option<GamepadStateBinary>,
+    Option<MotionSampleV1>,
+    Option<TouchSampleV1>,
+)> {
+    let mut offset = 0;
+    let mut gamepad = None;
+    let mut motion = None;
+    let mut touch = None;
+    while offset < frames.len() {
+        let (frame_type, length, consumed) = TlvFrame::header(&frames[offset..])?;
+        let payload = &frames[offset + 3..offset + 3 + length];
+        match frame_type {
+            FRAME_GAMEPAD => gamepad = Some(GamepadStateBinary::decode(payload)?),
+            FRAME_MOTION => motion = Some(MotionSampleV1::decode(payload)?),
+            FRAME_TOUCH => touch = Some(TouchSampleV1::decode(payload)?),
+            _ => return None,
+        }
+        offset += consumed;
+    }
+    (gamepad.is_some() || motion.is_some() || touch.is_some()).then_some((gamepad, motion, touch))
+}
+
+async fn run_udp_fast_path(
+    socket: tokio::net::UdpSocket,
+    state: Arc<ServerState>,
+    mut stop_rx: broadcast::Receiver<()>,
+) {
+    let mut buffer = [0u8; 1500];
+    loop {
+        tokio::select! {
+            _ = stop_rx.recv() => break,
+            received = socket.recv_from(&mut buffer) => {
+                let Ok((length, source)) = received else {
+                    continue;
+                };
+                let Some(packet) = UdpFastPacketV1::decode(&buffer[..length]) else {
+                    continue;
+                };
+                let Some((gamepad, motion, touch)) = decode_udp_fast_frames(packet.frames) else {
+                    continue;
+                };
+                let actual_flags = (if gamepad.is_some() { 0x01 } else { 0 })
+                    | (if motion.is_some() { 0x02 } else { 0 })
+                    | (if touch.is_some() { 0x04 } else { 0 });
+                if packet.flags != actual_flags {
+                    continue;
+                }
+
+                let owner = {
+                    let mut session = state
+                        .udp_fast_session
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let Some(session) = session.as_mut() else {
+                        continue;
+                    };
+                    if session.owner.ip() != source.ip()
+                        || session.token != packet.token
+                        || !session.sequence.accept(packet.sequence)
+                    {
+                        continue;
+                    }
+                    session.owner.to_string()
+                };
+                state.handle_fast_snapshots(gamepad, motion, touch, &owner);
+            }
+        }
+    }
+}
+
+/// Start the WebSocket server.
 pub async fn start_server(
     port: u16,
     state: Arc<ServerState>,
     mut stop_rx: broadcast::Receiver<()>,
 ) -> Result<()> {
-    let frontend = state.frontend_dir.clone();
-    let embedded = embedded_frontend();
-
     let app = Router::new()
         .route("/ws", get(ws_handler))
-        .fallback(move |req: axum::http::Request<axum::body::Body>| {
-            let frontend = frontend.clone();
-            let embedded = embedded.clone();
-            async move {
-                let path = req.uri().path().trim_start_matches('/');
-                let path = if path.is_empty() { "index.html" } else { path };
-
-                // Try embedded files first (works in packaged app)
-                if let Some(file) = embedded.get(path) {
-                    return axum::response::Response::builder()
-                        .header("content-type", file.mime)
-                        .body(axum::body::Body::from(file.content))
-                        .unwrap();
-                }
-
-                // Fallback to filesystem (dev mode)
-                let file_path = frontend.join(path);
-                let file_path = match file_path.canonicalize() {
-                    Ok(p) => p,
-                    Err(_) => {
-                        return axum::response::Response::builder()
-                            .status(404)
-                            .body(axum::body::Body::from("Not found"))
-                            .unwrap();
-                    }
-                };
-                if !file_path.starts_with(frontend.canonicalize().as_deref().unwrap_or(&frontend)) {
-                    return axum::response::Response::builder()
-                        .status(403)
-                        .body(axum::body::Body::from("Forbidden"))
-                        .unwrap();
-                }
-
-                match tokio::fs::read(&file_path).await {
-                    Ok(data) => {
-                        let mime = match file_path.extension().and_then(|e| e.to_str()) {
-                            Some("html") => "text/html; charset=utf-8",
-                            Some("css") => "text/css; charset=utf-8",
-                            Some("js") => "application/javascript; charset=utf-8",
-                            Some("png") => "image/png",
-                            Some("svg") => "image/svg+xml",
-                            Some("json") => "application/json",
-                            _ => "application/octet-stream",
-                        };
-                        axum::response::Response::builder()
-                            .header("content-type", mime)
-                            .body(axum::body::Body::from(data))
-                            .unwrap()
-                    }
-                    Err(_) => axum::response::Response::builder()
-                        .status(404)
-                        .body(axum::body::Body::from("Not found"))
-                        .unwrap(),
-                }
-            }
-        })
         .with_state(state.clone());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = TcpListener::bind(addr).await?;
     info!("Server listening on {}", addr);
 
+    let udp_stop_rx = stop_rx.resubscribe();
+    let udp_task = match tokio::net::UdpSocket::bind(addr).await {
+        Ok(socket) => {
+            *state
+                .udp_fast_port
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(port);
+            info!("UDP fast path listening on {}", addr);
+            Some(tokio::spawn(run_udp_fast_path(
+                socket,
+                state.clone(),
+                udp_stop_rx,
+            )))
+        }
+        Err(error) => {
+            warn!("UDP fast path unavailable, using WebSocket fallback: {error}");
+            None
+        }
+    };
+
     // Start background IME state monitor (polls every 200ms, pushes on change)
     tokio::spawn(state.clone().run_ime_monitor());
 
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async move {
-            let _ = stop_rx.recv().await;
-            info!("Server shutting down");
-        })
-        .await?;
+    let serve_result = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = stop_rx.recv().await;
+        info!("Server shutting down");
+    })
+    .await;
+
+    if let Some(task) = udp_task {
+        if serve_result.is_ok() {
+            let _ = task.await;
+        } else {
+            task.abort();
+        }
+    }
+    serve_result?;
 
     Ok(())
 }
@@ -501,21 +917,35 @@ async fn ws_handler(
 
 /// Extract a friendly device name from User-Agent
 fn parse_device_name(headers: &HeaderMap) -> String {
-    let ua = headers.get("user-agent")
+    let ua = headers
+        .get("user-agent")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("Unknown Device");
 
-    if ua.contains("iPhone") { "iPhone".to_string() }
-    else if ua.contains("iPad") { "iPad".to_string() }
-    else if ua.contains("Android") { "Android".to_string() }
-    else if ua.contains("Windows") { "Windows".to_string() }
-    else if ua.contains("Macintosh") || ua.contains("Mac OS") { "Mac".to_string() }
-    else if ua.contains("Linux") { "Linux".to_string() }
-    else { "设备".to_string() }
+    if ua.contains("iPhone") {
+        "iPhone".to_string()
+    } else if ua.contains("iPad") {
+        "iPad".to_string()
+    } else if ua.contains("Android") {
+        "Android".to_string()
+    } else if ua.contains("Windows") {
+        "Windows".to_string()
+    } else if ua.contains("Macintosh") || ua.contains("Mac OS") {
+        "Mac".to_string()
+    } else if ua.contains("Linux") {
+        "Linux".to_string()
+    } else {
+        "设备".to_string()
+    }
 }
 
 /// Handle a single WebSocket connection
-async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr, device_name: String) {
+async fn handle_ws(
+    socket: WebSocket,
+    state: Arc<ServerState>,
+    addr: SocketAddr,
+    device_name: String,
+) {
     let addr_str = format!("{}", addr);
     info!("Client connected: {} ({})", addr_str, device_name);
 
@@ -542,9 +972,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
     let _ = tx.send(Message::Text(auth_msg.into()));
 
     // Notify GUI: a device is connecting (QR → PIN transition)
-    state.emit_gui_event("device-connecting", serde_json::json!({
-        "device_name": device_name,
-    }));
+    state.emit_gui_event(
+        "device-connecting",
+        serde_json::json!({
+            "device_name": device_name,
+        }),
+    );
 
     let authenticated = loop {
         match ws_stream.next().await {
@@ -563,6 +996,13 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
                     }
                 }
             }
+            Some(Ok(Message::Ping(payload))) => {
+                // dart:io sends a Ping every two seconds while the phone is
+                // waiting for the PIN.  Keep the authentication socket alive
+                // instead of treating this protocol frame as a disconnect.
+                let _ = tx.send(Message::Pong(payload));
+            }
+            Some(Ok(Message::Pong(_))) => {}
             // Connection closed, error, or non-text message → device left
             _ => break false,
         }
@@ -592,6 +1032,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
     if !has_active {
         // No active controller → take control immediately
         *state.active_ws.lock().await = Some((addr, tx.clone()));
+        spawn_ws_downlink_heartbeat(tx.clone());
+        state.activate_udp_fast_session(addr);
         *state.connected_device.lock().await = Some(device_name.clone());
         *state.connecting_addr.lock().await = None; // no longer "connecting"
         let proot = if is_proot() { Some(true) } else { None };
@@ -602,16 +1044,20 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
         // Push initial IME status to the new controller
         state.push_ime_status().await;
         // Notify GUI: device authenticated (PIN → STOP transition)
-        state.emit_gui_event("device-authenticated", serde_json::json!({
-            "device_name": device_name,
-        }));
+        state.emit_gui_event(
+            "device-authenticated",
+            serde_json::json!({
+                "device_name": device_name,
+            }),
+        );
     } else {
         // Active controller exists → need approval
         let has_pending = state.pending_ws.lock().await.is_some();
         if has_pending {
             let msg = serde_json::to_string(&ServerMsg::Wait {
-                reason: Some("busy".into())
-            }).unwrap();
+                reason: Some("busy".into()),
+            })
+            .unwrap();
             let _ = tx.send(Message::Text(msg.into()));
             let _ = tx.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                 code: 4002,
@@ -627,7 +1073,10 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
         *state.approval_tx.lock().await = Some(approval_tx);
 
         // Send approval request DIRECTLY to the active controller's WebSocket
-        let req_msg = serde_json::json!({"a": "approval_req", "ip": addr_str}).to_string();
+        let req_msg = serde_json::to_string(&ServerMsg::ApprovalReq {
+            ip: addr_str.clone(),
+        })
+        .unwrap();
         state.send_to_active(&req_msg).await;
 
         // Notify new client they're waiting
@@ -636,10 +1085,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
         state.send_event(format!("⏳ {} 等待审批", addr_str));
 
         // Wait for approval with timeout
-        let result = tokio::time::timeout(
-            tokio::time::Duration::from_secs(30),
-            approval_rx,
-        ).await;
+        let result = tokio::time::timeout(tokio::time::Duration::from_secs(30), approval_rx).await;
 
         match result {
             Ok(Ok(response)) if response == "accept" => {
@@ -653,9 +1099,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
                         reason: "new controller".into(),
                     })));
                 }
+                state.release_gamepad_for_owner_switch(&addr_str);
 
                 // Promote pending to active
                 *state.active_ws.lock().await = Some((addr, tx.clone()));
+                spawn_ws_downlink_heartbeat(tx.clone());
+                state.activate_udp_fast_session(addr);
                 *state.connected_device.lock().await = Some(device_name.clone());
                 *state.pending_ws.lock().await = None;
                 *state.approval_tx.lock().await = None;
@@ -669,9 +1118,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
                 // Push initial IME status to the new controller
                 state.push_ime_status().await;
                 // Notify GUI: device authenticated (PIN → STOP transition)
-                state.emit_gui_event("device-authenticated", serde_json::json!({
-                    "device_name": device_name,
-                }));
+                state.emit_gui_event(
+                    "device-authenticated",
+                    serde_json::json!({
+                        "device_name": device_name,
+                    }),
+                );
             }
             _ => {
                 let reason = match result {
@@ -681,10 +1133,11 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
                 };
                 // Send rejection message while socket is still open
                 let msg = serde_json::to_string(&ServerMsg::Wait {
-                    reason: Some(reason.clone())
-                }).unwrap();
+                    reason: Some(reason.clone()),
+                })
+                .unwrap();
                 let _ = tx.send(Message::Text(msg.into()));
-                // Give frontend time to process the message before closing
+                // Give the client time to process the message before closing.
                 tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
                 let _ = tx.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                     code: 4002,
@@ -693,8 +1146,15 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
 
                 *state.pending_ws.lock().await = None;
                 *state.approval_tx.lock().await = None;
-                state.send_event(format!("🚫 {} {}", addr_str,
-                    if reason == "timeout" { "等待超时" } else { "被拒绝" }));
+                state.send_event(format!(
+                    "🚫 {} {}",
+                    addr_str,
+                    if reason == "timeout" {
+                        "等待超时"
+                    } else {
+                        "被拒绝"
+                    }
+                ));
                 forward_task.abort();
                 return;
             }
@@ -716,33 +1176,51 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
                 }
             }
             Message::Binary(data) => {
+                // 上行心跳携带时钟同步字段（手机→桌面），三传输通用解析。
+                // payload: [8B p_send][8B d_echo][8B p_hold_us]
+                if data.len() >= 27 && data[0] == FRAME_HEARTBEAT {
+                    let p_send = u64::from_be_bytes(data[3..11].try_into().unwrap_or([0u8; 8]));
+                    let d_echo = u64::from_be_bytes(data[11..19].try_into().unwrap_or([0u8; 8]));
+                    let p_hold = u64::from_be_bytes(data[19..27].try_into().unwrap_or([0u8; 8]));
+                    state
+                        .gamepad_metrics
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_heartbeat(p_send, d_echo, p_hold);
+                }
                 if let Some(client_msg) = ClientMessage::from_binary(&data) {
                     handle_binary_msg(client_msg, &state, &addr_str).await;
                 } else {
                     warn!("Invalid binary frame from {}", addr_str);
                 }
             }
+            Message::Ping(payload) => {
+                let _ = tx.send(Message::Pong(payload));
+            }
+            Message::Pong(_) => {}
             Message::Close(_) => break,
-            _ => {}
         }
     }
 
-    // Cleanup on disconnect
+    // Cleanup on disconnect（统一复位入口；WS 特有状态仍就地处理）
     let was_active = {
-        let mut active = state.active_ws.lock().await;
-        let was = active.as_ref().map(|(a, _)| *a) == Some(addr);
-        if was {
-            *active = None;
-            *state.connected_device.lock().await = None;
-        }
-        was
+        let active = state.active_ws.lock().await;
+        active.as_ref().map(|(a, _)| *a) == Some(addr)
     };
+    if was_active {
+        state.clear_udp_fast_session(addr);
+        state
+            .reset_session(ResetReason::SessionEnd, Some(&device_name), false)
+            .await;
+    }
 
     // Check if this was a connecting device (scanned QR but didn't authenticate)
     let was_connecting = {
         let mut connecting = state.connecting_addr.lock().await;
         let was = *connecting == Some(addr);
-        if was { *connecting = None; }
+        if was {
+            *connecting = None;
+        }
         was
     };
 
@@ -758,17 +1236,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
     state.send_event(format!("❌ {} 已断开", addr_str));
     info!("Client disconnected: {}", addr_str);
 
-    // Destroy virtual gamepad when controller disconnects
-    {
-        let mut gp = state.gamepad.lock().await;
-        gp.destroy();
-    }
-
     if was_active {
-        // Active controller disconnected → STOP → START
-        state.emit_gui_event("device-disconnected", serde_json::json!({
-            "device_name": device_name,
-        }));
+        // 统一复位入口已清槽位、销毁手柄并发 device-disconnected
     } else if was_connecting {
         // Device scanned QR but left without entering PIN → QR → START
         state.emit_gui_event("device-connecting-cancelled", serde_json::json!({}));
@@ -779,6 +1248,16 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>, addr: SocketAddr,
 
 /// Handle a parsed client message
 async fn handle_client_msg(msg: ClientMsg, state: &Arc<ServerState>, addr: &str) {
+    // 源采样速率上报：只更新指标，不占用输入锁（高频控制帧路径）。
+    if let ClientMsg::SrcRate { hz } = &msg {
+        state
+            .gamepad_metrics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_source_rate(*hz);
+        return;
+    }
+
     let input = state.input.lock().await;
 
     let result = match msg {
@@ -855,7 +1334,7 @@ async fn handle_client_msg(msg: ClientMsg, state: &Arc<ServerState>, addr: &str)
         ClientMsg::VigemCheck => {
             let installed = GamepadManager::is_installed();
             info!("ViGEm check from {}: installed={}", addr, installed);
-            let msg = serde_json::json!({"a": "vigem", "installed": installed}).to_string();
+            let msg = serde_json::to_string(&ServerMsg::VigemStatus { installed }).unwrap();
             drop(input);
             state.send_to_active(&msg).await;
             return;
@@ -863,23 +1342,43 @@ async fn handle_client_msg(msg: ClientMsg, state: &Arc<ServerState>, addr: &str)
         ClientMsg::GamepadConnect { t } => {
             info!("Gamepad connect from {}: type={}", addr, t);
             drop(input);
-            let mut gp = state.gamepad.lock().await;
-            let result = match t.as_str() {
-                "xbox" => gp.create_xbox(),
-                "ps" => gp.create_ds4(),
-                _ => {
-                    warn!("Unknown gamepad type: {}", t);
-                    return;
-                }
+            if t != "xbox" && t != "ps" {
+                warn!("Unknown gamepad type: {}", t);
+                return;
+            }
+            let Some(rumble_sink) = state.rumble_sink_for(addr).await else {
+                warn!("No active feedback route for gamepad session from {}", addr);
+                return;
             };
-            if let Err(e) = result {
-                warn!("Failed to create gamepad: {}", e);
+            state.start_diagnostics_session();
+            let mut gamepad = state.gamepad_lock();
+            gamepad.owner = None;
+            let result = match t.as_str() {
+                "xbox" => gamepad.manager.create_xbox(rumble_sink),
+                "ps" => gamepad.manager.create_ds4(rumble_sink),
+                _ => unreachable!(),
+            };
+            match result {
+                Ok(()) => gamepad.owner = Some(addr.to_owned()),
+                Err(e) => warn!("Failed to create gamepad: {}", e),
             }
             return;
         }
-        ClientMsg::GamepadState { lx, ly, rx, ry, lt, rt, b } => {
-            let mut gp = state.gamepad.lock().await;
-            if let Err(e) = gp.update(lx, ly, rx, ry, lt, rt, b) {
+        ClientMsg::GamepadState {
+            lx,
+            ly,
+            rx,
+            ry,
+            lt,
+            rt,
+            b,
+        } => {
+            drop(input);
+            let mut gamepad = state.gamepad_lock();
+            if gamepad.owner.as_deref() != Some(addr) {
+                return;
+            }
+            if let Err(e) = gamepad.manager.update(lx, ly, rx, ry, lt, rt, b) {
                 // Only log occasionally to avoid spam
                 if rand::random::<u8>() < 5 {
                     warn!("Gamepad update error: {}", e);
@@ -890,8 +1389,47 @@ async fn handle_client_msg(msg: ClientMsg, state: &Arc<ServerState>, addr: &str)
         ClientMsg::GamepadDisconnect => {
             info!("Gamepad disconnect from {}", addr);
             drop(input);
-            let mut gp = state.gamepad.lock().await;
-            gp.destroy();
+            state.destroy_gamepad_for(addr);
+            return;
+        }
+        ClientMsg::SessionDisconnect => {
+            info!("Session disconnect requested by {}", addr);
+            drop(input);
+            state.destroy_gamepad_for(addr);
+            return;
+        }
+        ClientMsg::BleHello { .. } => {
+            // BLE consumes and validates this before messages reach the shared
+            // dispatcher. Other transports must not turn it into a session.
+            return;
+        }
+        ClientMsg::SrcRate { .. } => {
+            // 已在函数入口处理（更新指标后提前返回），此处仅为穷尽匹配。
+            return;
+        }
+        ClientMsg::Capabilities {
+            ble_mtu, ble_phy, ..
+        } => {
+            drop(input);
+            if addr == SESSION_BLE {
+                state.set_ble_diagnostics(ble_mtu, ble_phy);
+            }
+            let udp_config = state.udp_fast_config(addr);
+            let msg = serde_json::to_string(&ServerMsg::Capabilities {
+                v: 1,
+                motion_v: 1,
+                ds4_motion: cfg!(target_os = "windows"),
+                gyro_stick: true,
+                udp: udp_config.is_some(),
+                ble_fast: addr == SESSION_BLE,
+                touch_v: 1,
+                ds4_touch: GamepadManager::ds4_touch_available(),
+                ble_touch: addr == SESSION_BLE && GamepadManager::ds4_touch_available(),
+                udp_port: udp_config.as_ref().map(|(port, _)| *port),
+                udp_token: udp_config.map(|(_, token)| token),
+            })
+            .unwrap();
+            state.send_to_active(&msg).await;
             return;
         }
     };
@@ -902,17 +1440,56 @@ async fn handle_client_msg(msg: ClientMsg, state: &Arc<ServerState>, addr: &str)
 }
 
 /// Handle a binary TLV message (gamepad state, input move/scroll, heartbeat)
+/// 局域网（WS）下行心跳：携带桌面 wall-clock 时间戳，供手机端时钟同步
+/// （延迟测量的绝对偏移估计）。接收端掉落时自动退出。
+fn spawn_ws_downlink_heartbeat(tx: mpsc::UnboundedSender<Message>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let frame = TlvFrame {
+                frame_type: FRAME_HEARTBEAT,
+                payload: crate::perf::wall_micros().to_be_bytes().to_vec(),
+            }
+            .encode();
+            if tx.send(Message::Binary(frame.into())).is_err() {
+                break;
+            }
+        }
+    })
+}
+
 async fn handle_binary_msg(msg: ClientMessage, state: &Arc<ServerState>, addr: &str) {
     match msg {
         ClientMessage::BinaryGamepad(gp) => {
-            let (lx, ly, rx, ry, lt, rt, buttons) = gp.to_f64();
-            let mut gp_mgr = state.gamepad.lock().await;
-            if let Err(e) = gp_mgr.update(lx, ly, rx, ry, lt, rt, buttons) {
+            let mut gamepad = state.gamepad_lock();
+            if gamepad.owner.as_deref() != Some(addr) {
+                return;
+            }
+            let transport = match addr {
+                SESSION_BLE => "ble",
+                SESSION_USB => "usb",
+                _ => "wifi",
+            };
+            state
+                .gamepad_metrics
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .record_frame(&gp, transport);
+            if let Err(e) = gamepad.manager.update_binary(&gp) {
                 // Only log occasionally to avoid spam
                 if rand::random::<u8>() < 5 {
                     warn!("Gamepad binary update error from {}: {}", addr, e);
                 }
             }
+        }
+        ClientMessage::BinaryMotion(motion) => {
+            state.handle_motion_binary(&motion, addr);
+        }
+        ClientMessage::BinaryTouch(touch) => {
+            state.handle_touch_binary(&touch, addr);
         }
         ClientMessage::BinaryMove { x, y } => {
             let input = state.input.lock().await;

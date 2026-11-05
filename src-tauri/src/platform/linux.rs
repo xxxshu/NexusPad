@@ -64,9 +64,7 @@ impl PlatformHandler for LinuxHandler {
 /// Try `fcitx-remote` to get IME status.
 /// Returns Some("ZH") if active, Some("EN") if inactive, None if fcitx not available.
 fn try_fcitx_remote() -> Option<String> {
-    let output = std::process::Command::new("fcitx-remote")
-        .output()
-        .ok()?;
+    let output = std::process::Command::new("fcitx-remote").output().ok()?;
 
     // fcitx-remote returns:
     //   0  = fcitx not running or connection failed
@@ -101,7 +99,9 @@ fn try_ibus() -> Option<String> {
         return None;
     }
 
-    let engine = String::from_utf8_lossy(&output.stdout).trim().to_lowercase();
+    let engine = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .to_lowercase();
     info!("ibus engine: {}", engine);
 
     // Common CJK engine names

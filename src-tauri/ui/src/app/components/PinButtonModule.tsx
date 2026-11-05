@@ -1,25 +1,29 @@
 import { useEffect, useRef, forwardRef, useImperativeHandle } from "react";
 import { gsap } from "gsap";
 import { invoke } from "@tauri-apps/api/core";
+import { useI18n } from "../i18n";
 
 export interface PinModuleHandle {
   showPIN: () => void;
   showStop: () => void;
+  showWaiting: () => void;
   showIdle: () => void;
   resetToIdle: () => void;
   updatePin: (pin: string) => void;
 }
 
-export type ConnMode = "wifi" | "usb" | "ble";
+export type ConnMode = "wifi" | "ble";
 
 interface PinModuleProps {
   onStateChange?: (state: "idle" | "qr" | "pin" | "wait" | "done") => void;
   onStopped?: () => void;
-  /** 当前连接模式 — wifi 走二维码/PIN 流程，usb/ble 走等待连接流程 */
+  /** 当前连接模式；USB 使用独立的 UsbSessionButton。 */
   connectionMode?: ConnMode;
 }
 
 export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(function PinButtonModule({ onStateChange, onStopped, connectionMode = "wifi" }, ref) {
+  const { t } = useI18n();
+  const tRef = useRef(t);
   const boxRef = useRef<HTMLDivElement>(null);
   const hintRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef<"idle" | "toQR" | "qr" | "toPIN" | "pin" | "toWait" | "wait" | "toDone" | "done">("idle");
@@ -31,6 +35,10 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
   const modeRef = useRef<ConnMode>(connectionMode);
 
   // 保持 modeRef 与 prop 同步
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
   useEffect(() => {
     modeRef.current = connectionMode;
   }, [connectionMode]);
@@ -137,11 +145,11 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
       gsap.to("#label", { opacity: 1, duration: 0.35 });
     }
 
-    // 等待连接状态（USB / 蓝牙模式）— 蓝色按钮，文字呼吸闪烁
+    // 蓝牙等待连接状态
     function renderWaiting() {
       setBoxInstant(RW, RH, BTN_BLUE);
       box.innerHTML =
-        '<span id="waitLabel" style="color:#fff;font-size:18px;font-weight:600;letter-spacing:2px;opacity:0;">等待设备连接</span>';
+        '<span id="waitLabel" style="color:#fff;font-size:18px;font-weight:600;letter-spacing:2px;opacity:0;">' + tRef.current("waitingBluetooth") + '</span>';
       gsap.to("#waitLabel", { opacity: 1, duration: 0.35 });
     }
 
@@ -248,7 +256,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
                 if (qrl) gsap.to(qrl, { opacity: 1, duration: 0.4 });
                 startBreathing();
                 stateRef.current = "qr";
-                hint.textContent = "扫描二维码继续";
+              hint.textContent = tRef.current("scanQr");
                 hint.style.opacity = "1";
                 busyRef.current = false;
                 notifyState("qr");
@@ -278,7 +286,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
             renderPIN();
             setTimeout(() => {
               stateRef.current = "pin";
-              hint.textContent = "输入上方配对码";
+              hint.textContent = tRef.current("pairingHint");
               hint.style.opacity = "1";
               busyRef.current = false;
               notifyState("pin");
@@ -309,7 +317,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
         gsap.from(box, { backgroundColor: BTN_BLUE, duration: 0.45, ease: "power2.out" });
         setTimeout(() => {
           stateRef.current = "done";
-          hint.textContent = "点击停止服务";
+          hint.textContent = tRef.current("stopService");
           hint.style.opacity = "1";
           busyRef.current = false;
           notifyState("done");
@@ -317,7 +325,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
       };
 
       if (fromWait) {
-        // USB / 蓝牙：从等待状态直接淡入 STOP（无 PIN 光标动画）
+        // 蓝牙：从等待状态直接淡入 STOP（无 PIN 光标动画）
         stopWaitPulse();
         gsap.to("#waitLabel", { opacity: 0, duration: 0.25, onComplete: finish });
       } else {
@@ -326,7 +334,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
       }
     }
 
-    // USB / 蓝牙：START → 等待连接状态
+    // 蓝牙：START → 等待连接状态
     function startToWaiting() {
       if (busyRef.current) return;
       busyRef.current = true;
@@ -337,7 +345,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
         renderWaiting();
         setTimeout(() => {
           stateRef.current = "wait";
-          hint.textContent = "在手机端发起连接";
+          hint.textContent = tRef.current("waitingBluetooth");
           hint.style.opacity = "1";
           busyRef.current = false;
           startWaitPulse();
@@ -356,7 +364,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
         gsap.from(box, { backgroundColor: BTN_RED, duration: 0.45, ease: "power2.out" });
         setTimeout(() => {
           stateRef.current = "idle";
-          hint.textContent = "点击开启服务";
+          hint.textContent = tRef.current("startService");
           hint.style.opacity = "1";
           busyRef.current = false;
           notifyState("idle");
@@ -378,7 +386,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
 
       function onResetComplete() {
         stateRef.current = "idle";
-        hint.textContent = "点击开启服务";
+        hint.textContent = tRef.current("startService");
         hint.style.opacity = "1";
         busyRef.current = false;
         notifyState("idle");
@@ -406,7 +414,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
           setTimeout(onResetComplete, 300);
         });
       } else if (s === "wait" || s === "toWait") {
-        // USB / 蓝牙等待状态 → START（蓝→蓝，仅淡出文字）
+        // 蓝牙等待状态 → START（蓝→蓝，仅淡出文字）
         const wl = document.getElementById("waitLabel");
         if (wl) {
           gsap.to(wl, {
@@ -429,8 +437,47 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
       }
     }
 
+    function forceResetToIdle() {
+      if (stateRef.current === "idle" && !busyRef.current) return;
+      stopBreathing();
+      stopWaitPulse();
+      gsap.killTweensOf(box);
+      Array.from(box.querySelectorAll("*")).forEach((el) => gsap.killTweensOf(el));
+      renderIdle();
+      stateRef.current = "idle";
+      busyRef.current = false;
+      hint.style.color = "#5a8fb5";
+      hint.textContent = tRef.current("startService");
+      hint.style.opacity = "1";
+      notifyState("idle");
+    }
+
+    function forceShowStop() {
+      if (stateRef.current === "done" && !busyRef.current) return;
+      stopBreathing();
+      stopWaitPulse();
+      gsap.killTweensOf(box);
+      Array.from(box.querySelectorAll("*")).forEach((el) => gsap.killTweensOf(el));
+      renderStop();
+      stateRef.current = "done";
+      busyRef.current = false;
+      hint.style.color = "#5a8fb5";
+      hint.textContent = tRef.current("stopService");
+      hint.style.opacity = "1";
+      notifyState("done");
+    }
+
     // Store transitions for useImperativeHandle
-    (box as any).__transitions = { startToQR, startToPIN, startToStop, startToWaiting, startReset, resetFromAny };
+    (box as any).__transitions = {
+      startToQR,
+      startToPIN,
+      startToStop,
+      startToWaiting,
+      startReset,
+      resetFromAny,
+      forceResetToIdle,
+      forceShowStop,
+    };
 
     // ── Click handler ──
     async function handleClick() {
@@ -444,44 +491,39 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
         try {
           const available: boolean = await invoke("check_port", { port });
           if (!available) {
-            hint.textContent = "端口 " + port + " 已被占用";
+            hint.textContent = tRef.current("portBusy").replace("{port}", String(port));
             hint.style.color = "#e53e3e";
-            setTimeout(() => { hint.style.color = "#5a8fb5"; hint.textContent = "点击开启服务"; }, 3000);
+            setTimeout(() => { hint.style.color = "#5a8fb5"; hint.textContent = tRef.current("startService"); }, 3000);
             return;
           }
         } catch { }
 
-        hint.textContent = "启动中...";
+        hint.textContent = tRef.current("starting");
         hint.style.opacity = "1";
         try {
           const status: any = await invoke("start_server_cmd", { port });
           qrSvgRef.current = status.qr_svg || "";
           if (status.pin) currentPinRef.current = status.pin;
-          // 按连接模式分流：局域网走二维码/PIN，USB/蓝牙走等待连接
+          // 按连接模式分流：局域网走二维码/PIN，蓝牙走等待连接
           if (modeRef.current === "wifi") {
             startToQR();
           } else {
             startToWaiting();
           }
         } catch (e: any) {
-          hint.textContent = typeof e === "string" ? e : "启动失败";
+          hint.textContent = typeof e === "string" ? e : tRef.current("startupFailed");
           hint.style.color = "#e53e3e";
-          setTimeout(() => { hint.textContent = "点击开启服务"; hint.style.color = "#5a8fb5"; }, 3000);
+          setTimeout(() => { hint.textContent = tRef.current("startService"); hint.style.color = "#5a8fb5"; }, 3000);
         }
-      } else if (s === "wait") {
-        // USB / 蓝牙等待连接时再次点击 = 取消并停止服务
-        try { await invoke("stop_server_cmd"); } catch { }
+      } else {
         onStopped?.();
-        resetFromAny();
-      } else if (s === "done") {
+        forceResetToIdle();
         try { await invoke("stop_server_cmd"); } catch { }
-        onStopped?.();
-        startReset();
       }
     }
 
     renderIdle();
-    hint.textContent = "点击开启服务";
+    hint.textContent = tRef.current("startService");
     box.addEventListener("click", handleClick);
 
     return () => {
@@ -498,7 +540,15 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
     },
     showStop: () => {
       const box = boxRef.current;
-      if (box) { const t = (box as any).__transitions; if (t) t.startToStop(); }
+      if (box) {
+        const t = (box as any).__transitions;
+        if (t?.forceShowStop) t.forceShowStop();
+        else if (t?.startToStop) t.startToStop();
+      }
+    },
+    showWaiting: () => {
+      const box = boxRef.current;
+      if (box) { const t = (box as any).__transitions; if (t) t.startToWaiting(); }
     },
     showIdle: () => {
       const box = boxRef.current;
@@ -506,7 +556,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
     },
     resetToIdle: () => {
       const box = boxRef.current;
-      if (box) { const t = (box as any).__transitions; if (t) t.resetFromAny(); }
+      if (box) { const t = (box as any).__transitions; if (t) t.forceResetToIdle(); }
     },
     updatePin: (pin: string) => {
       currentPinRef.current = pin;
@@ -551,7 +601,7 @@ export const PinButtonModule = forwardRef<PinModuleHandle, PinModuleProps>(funct
           fontFamily: "system-ui, sans-serif",
         }}
       >
-        点击开启服务
+        {t("startService")}
       </div>
     </div>
   );

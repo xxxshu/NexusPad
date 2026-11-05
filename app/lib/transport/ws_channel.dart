@@ -28,6 +28,10 @@ class WsChannel implements TransportChannel {
   @override
   int? get closeCode => _closeCode;
 
+  /// WebSocket 通道无重开代际概念，固定为 0。
+  @override
+  int get sessionGeneration => 0;
+
   @override
   Future<void> connect(String host, int port) async {
     disconnect();

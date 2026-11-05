@@ -1,0 +1,69 @@
+{
+  "version": "1.0",
+  "name": "nexuspad_joystick",
+  "scene": {
+    "unit_system": "metric",
+    "unit_scale": 1.0,
+    "frame_start": 1,
+    "frame_end": 250,
+    "frame_current": 1,
+    "fps": 24
+  },
+  "render": {
+    "engine": "EEVEE",
+    "resolution_x": 900,
+    "resolution_y": 900,
+    "resolution_percentage": 100,
+    "samples": 16,
+    "use_denoising": true,
+    "film_transparent": false,
+    "output_format": "PNG",
+    "output_path": "./render/"
+  },
+  "world": {
+    "background_color": [
+      0.05,
+      0.05,
+      0.05
+    ],
+    "use_hdri": false,
+    "hdri_path": null,
+    "hdri_strength": 1.0
+  },
+  "objects": [
+    {"id": 0, "name": "JoystickRoot", "type": "EMPTY", "mesh_type": "empty", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": null},
+    {"id": 1, "name": "JoystickBase", "type": "MESH", "mesh_type": "generated_shell_lathe", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 0},
+    {"id": 2, "name": "JoystickSocket", "type": "MESH", "mesh_type": "generated_torus", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 1},
+    {"id": 3, "name": "JoystickPivot", "type": "EMPTY", "mesh_type": "empty", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 0},
+    {"id": 4, "name": "PivotBall", "type": "MESH", "mesh_type": "generated_lathe_half_sphere", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 3},
+    {"id": 5, "name": "StickStem", "type": "MESH", "mesh_type": "generated_lathe", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 3},
+    {"id": 6, "name": "StickCap", "type": "EMPTY", "mesh_type": "empty", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 3},
+    {"id": 7, "name": "StemCapConnector", "type": "MESH", "mesh_type": "generated_lathe_connector", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 6},
+    {"id": 8, "name": "CapTopInset", "type": "MESH", "mesh_type": "generated_bowl", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 6},
+    {"id": 9, "name": "CapBody", "type": "MESH", "mesh_type": "generated_lathe", "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1], "visible": true, "parent": 6}
+  ],
+  "materials": [
+    {"id": 0, "name": "JoystickRubber", "color": [0.01, 0.014, 0.022, 1], "metallic": 0.0, "roughness": 0.62},
+    {"id": 1, "name": "JoystickStem", "color": [0.004, 0.006, 0.01, 1], "metallic": 0.0, "roughness": 0.4},
+    {"id": 2, "name": "JoystickBase", "color": [0.015, 0.02, 0.032, 1], "metallic": 0.0, "roughness": 0.48}
+  ],
+  "cameras": [],
+  "lights": [],
+  "collections": [
+    {
+      "id": 0,
+      "name": "Collection",
+      "objects": [],
+      "visible": true
+    }
+  ],
+  "metadata": {
+    "created": "2026-08-18T15:29:52.386656",
+    "modified": "2026-08-19T21:53:00.000000",
+    "software": "blender-cli 1.0 + deterministic bpy generator",
+    "bpy_source": "E:/Code/NexusPad/assets-src/3d/joystick/scripts/build_joystick.py",
+    "source_blend": "E:/Code/NexusPad/assets-src/3d/joystick/nexuspad_joystick.blend",
+    "runtime_glb": "E:/Code/NexusPad/app/assets/3d/nexuspad_joystick.glb",
+    "contract": "JoystickPivot is the clean mechanical rotation root; PivotBall is seated in JoystickBase; StickCap includes StemCapConnector; runtime nodes exclude preview cameras and lights"
+  }
+}

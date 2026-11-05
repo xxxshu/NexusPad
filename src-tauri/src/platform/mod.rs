@@ -5,10 +5,10 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "windows")]
-mod windows;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
 /// Unified interface for platform-specific IME operations.
 pub trait PlatformHandler: Send + Sync {
@@ -20,22 +20,36 @@ pub trait PlatformHandler: Send + Sync {
     /// If `custom_keys` is provided (e.g. `"ctrl+space"` or `"shift"`),
     /// use that combo instead of the platform default.
     fn toggle_ime(&self, custom_keys: Option<&str>);
+
+    /// Send an OS-level key combination. Returns false when the platform does
+    /// not provide a native implementation or when injection fails.
+    fn send_key_combo(&self, _keys: &str) -> bool {
+        false
+    }
 }
 
 /// Create the platform-specific handler.
 pub fn get_platform() -> Box<dyn PlatformHandler> {
     #[cfg(target_os = "linux")]
-    { Box::new(linux::LinuxHandler) }
+    {
+        Box::new(linux::LinuxHandler)
+    }
 
     #[cfg(target_os = "windows")]
-    { Box::new(windows::WindowsHandler) }
+    {
+        Box::new(windows::WindowsHandler)
+    }
 
     #[cfg(target_os = "macos")]
-    { Box::new(macos::MacosHandler) }
+    {
+        Box::new(macos::MacosHandler)
+    }
 
     // Fallback for unsupported platforms (should not happen in practice)
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    { Box::new(FallbackHandler) }
+    {
+        Box::new(FallbackHandler)
+    }
 }
 
 /// Fallback handler for unsupported platforms — always returns EN, no-op toggle.
@@ -44,6 +58,8 @@ struct FallbackHandler;
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 impl PlatformHandler for FallbackHandler {
-    fn get_ime_status(&self) -> String { "EN".to_string() }
+    fn get_ime_status(&self) -> String {
+        "EN".to_string()
+    }
     fn toggle_ime(&self, _custom_keys: Option<&str>) {}
 }

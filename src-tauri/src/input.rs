@@ -1,3 +1,4 @@
+use anyhow::Result;
 use enigo::{
     Button,
     Coordinate::Rel,
@@ -5,7 +6,6 @@ use enigo::{
     Enigo, Keyboard, Mouse, Settings,
 };
 use std::sync::Mutex;
-use anyhow::Result;
 use tracing::info;
 
 /// Cross-platform input simulator using enigo (works on Windows, macOS, Linux).
@@ -17,9 +17,8 @@ pub struct InputSimulator {
 
 impl InputSimulator {
     pub async fn new() -> Result<Self> {
-        let enigo = tokio::task::spawn_blocking(|| {
-            Enigo::new(&Settings::default())
-        }).await
+        let enigo = tokio::task::spawn_blocking(|| Enigo::new(&Settings::default()))
+            .await
             .map_err(|e| anyhow::anyhow!("spawn_blocking failed: {}", e))?
             .map_err(|e| anyhow::anyhow!("Failed to init enigo: {}", e))?;
         info!("Enigo input simulator initialized");
@@ -61,7 +60,9 @@ impl InputSimulator {
         acc.1 += dy;
         let ix = acc.0 as i32; // truncates toward zero
         let iy = acc.1 as i32;
-        if ix == 0 && iy == 0 { return Ok(()); }
+        if ix == 0 && iy == 0 {
+            return Ok(());
+        }
         acc.0 -= ix as f64; // retain fractional remainder
         acc.1 -= iy as f64;
         drop(acc);
@@ -123,7 +124,9 @@ impl InputSimulator {
     pub async fn mouse_zoom(&self, amount: f64) -> Result<()> {
         // Negate: positive amount (spread fingers = zoom in) → Ctrl+scroll-up (negative)
         let scroll_amount = -(amount * 10.0).round() as i32;
-        if scroll_amount == 0 { return Ok(()); }
+        if scroll_amount == 0 {
+            return Ok(());
+        }
         let mut guard = self.get_enigo()?;
         let e = guard.as_mut().unwrap();
         // Ctrl+Scroll = zoom on most platforms (browsers, Office, etc.)
@@ -138,6 +141,16 @@ impl InputSimulator {
 
     /// Send a key combo like "ctrl+c", "Escape", "shift+Tab".
     pub async fn send_key(&self, key: &str) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            let lower = key.to_ascii_lowercase();
+            if (lower.starts_with("win+") || lower.starts_with("alt+"))
+                && crate::platform::get_platform().send_key_combo(key)
+            {
+                return Ok(());
+            }
+        }
+
         let (modifiers, main_key) = parse_key_string(key);
         let mut guard = self.get_enigo()?;
         let e = guard.as_mut().unwrap();
@@ -164,6 +177,11 @@ impl InputSimulator {
     /// Press a key (keydown + keyup separately, not Click).
     /// This allows IMEs to intercept the key events for composition (e.g. Chinese pinyin).
     pub async fn press_key(&self, key: &str) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if crate::platform::get_platform().send_key_combo(key) {
+            return Ok(());
+        }
+
         let (modifiers, main_key) = parse_key_string(key);
         let mut guard = self.get_enigo()?;
         let e = guard.as_mut().unwrap();
@@ -220,11 +238,10 @@ impl InputSimulator {
 
     /// Type a single line of text.
     async fn type_line(&self, text: &str) -> Result<()> {
-        let is_ascii_only = text.is_ascii();
-
         // On Linux: prefer xdotool for ASCII, enigo text() for CJK
         #[cfg(target_os = "linux")]
         {
+            let is_ascii_only = text.is_ascii();
             if is_ascii_only {
                 let text = text.to_string();
                 let ok = tokio::task::spawn_blocking(move || {
@@ -244,49 +261,8 @@ impl InputSimulator {
         // For CJK / all non-Linux: use enigo text() directly
         let mut guard = self.get_enigo()?;
         let e = guard.as_mut().unwrap();
-        e.text(text)
-            .map_err(|e| anyhow::anyhow!("text: {}", e))?;
+        e.text(text).map_err(|e| anyhow::anyhow!("text: {}", e))?;
         Ok(())
-    }
-
-    /// Copy text to clipboard then simulate Ctrl+V.
-    async fn clipboard_paste(&self, text: &str) -> Result<()> {
-        {
-            let mut ctx = arboard::Clipboard::new()
-                .map_err(|e| anyhow::anyhow!("clipboard: {}", e))?;
-            ctx.set_text(text.to_string())
-                .map_err(|e| anyhow::anyhow!("clipboard set: {}", e))?;
-        }
-        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-
-        #[cfg(target_os = "linux")]
-        {
-            let ok = tokio::task::spawn_blocking(|| {
-                std::process::Command::new("xdotool")
-                    .args(["key", "ctrl+v"])
-                    .status()
-                    .map_or(false, |s| s.success())
-            })
-            .await
-            .unwrap_or(false);
-            if ok {
-                return Ok(());
-            }
-            return Err(anyhow::anyhow!("xdotool not available"));
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            let mut guard = self.get_enigo()?;
-            let e = guard.as_mut().unwrap();
-            e.key(enigo::Key::Control, Press)
-                .map_err(|e| anyhow::anyhow!("ctrl press: {}", e))?;
-            e.key(enigo::Key::Unicode('v'), Click)
-                .map_err(|e| anyhow::anyhow!("v click: {}", e))?;
-            e.key(enigo::Key::Control, Release)
-                .map_err(|e| anyhow::anyhow!("ctrl release: {}", e))?;
-            Ok(())
-        }
     }
 
     pub async fn close(&mut self) {
@@ -398,16 +374,30 @@ fn map_key_name(name: &str) -> enigo::Key {
 
 /// Shifted symbol → base key for xdotool.
 /// e.g. '!' → Some("1"), '@' → Some("2"), '$' → Some("4")
+#[cfg(target_os = "linux")]
 fn shifted_to_base(ch: char) -> Option<&'static str> {
     match ch {
-        '!' => Some("1"), '@' => Some("2"), '#' => Some("3"),
-        '$' => Some("4"), '%' => Some("5"), '^' => Some("6"),
-        '&' => Some("7"), '*' => Some("8"), '(' => Some("9"),
-        ')' => Some("0"), '_' => Some("minus"), '+' => Some("equal"),
-        '{' => Some("bracketleft"), '}' => Some("bracketright"),
-        '|' => Some("backslash"), ':' => Some("semicolon"),
-        '"' => Some("quote"), '<' => Some("comma"), '>' => Some("period"),
-        '?' => Some("slash"), '~' => Some("grave"),
+        '!' => Some("1"),
+        '@' => Some("2"),
+        '#' => Some("3"),
+        '$' => Some("4"),
+        '%' => Some("5"),
+        '^' => Some("6"),
+        '&' => Some("7"),
+        '*' => Some("8"),
+        '(' => Some("9"),
+        ')' => Some("0"),
+        '_' => Some("minus"),
+        '+' => Some("equal"),
+        '{' => Some("bracketleft"),
+        '}' => Some("bracketright"),
+        '|' => Some("backslash"),
+        ':' => Some("semicolon"),
+        '"' => Some("quote"),
+        '<' => Some("comma"),
+        '>' => Some("period"),
+        '?' => Some("slash"),
+        '~' => Some("grave"),
         _ => None,
     }
 }
@@ -420,13 +410,17 @@ fn shifted_to_base(ch: char) -> Option<&'static str> {
 ///   "shift+!"  → "shift+1"
 ///   "ctrl+space"→ "ctrl+space"
 ///   "Return"    → "Return"
+#[cfg(target_os = "linux")]
 fn to_xdotool_key(key: &str) -> String {
     // Check if this is a modifier combo
     if let Some(plus_pos) = key.rfind('+') {
         let prefix = &key[..plus_pos];
         let base = &key[plus_pos + 1..];
-        if !prefix.is_empty() && (prefix.contains("ctrl") || prefix.contains("shift")
-            || prefix.contains("alt") || prefix.contains("meta"))
+        if !prefix.is_empty()
+            && (prefix.contains("ctrl")
+                || prefix.contains("shift")
+                || prefix.contains("alt")
+                || prefix.contains("meta"))
         {
             // Shifted symbol → base key (e.g. "shift+!" → "shift+1")
             if prefix.contains("shift") {

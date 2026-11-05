@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../l10n/app_localizations.dart';
 import '../models/protocol.dart';
+import '../services/native_gamepad_bridge.dart';
 import '../services/ws_service.dart';
 import '../utils/haptic.dart';
+import '../utils/landscape_system_ui.dart';
+import '../utils/neu_tokens.dart';
 import 'custom_layout_list_screen.dart';
 import 'gamepad_screen.dart';
-import 'settings_screen.dart';
 
-/// 手柄类型选择页（竖屏）
+/// 手柄类型选择页。
 class GamepadSelectScreen extends StatefulWidget {
   final WsService wsService;
   const GamepadSelectScreen({super.key, required this.wsService});
@@ -19,95 +21,165 @@ class GamepadSelectScreen extends StatefulWidget {
 }
 
 class _GamepadSelectScreenState extends State<GamepadSelectScreen> {
+  static const double _cardGap = 18;
+  static const double _minimumCardWidth = 150;
+  static const double _maximumCardWidth = 280;
+
   @override
   void initState() {
     super.initState();
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    LandscapeSystemUi.enter();
+    widget.wsService.addListener(_onWsChange);
   }
 
-  void _selectGamepad(String type) {
+  void _onWsChange() {
+    if (!mounted) return;
+    if (!widget.wsService.isConnected &&
+        widget.wsService.state != ConnState.waitingAuth) {
+      NativeGamepadBridge.stop();
+      widget.wsService.removeListener(_onWsChange);
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.wsService.removeListener(_onWsChange);
+    LandscapeSystemUi.restorePortrait();
+    super.dispose();
+  }
+
+  Future<void> _selectGamepad(String type) async {
     Haptic.tap();
     widget.wsService.sendMessage(CGamepadConnect(type));
-    Navigator.of(context).push(
-      MaterialPageRoute(
+    if (!mounted) return;
+    await LandscapeSystemUi.pushAndRestore<void>(
+      context,
+      MaterialPageRoute<void>(
         builder: (_) => GamepadScreen(wsService: widget.wsService, mode: type),
+      ),
+    );
+  }
+
+  Future<void> _openCustomLayouts() async {
+    Haptic.tap();
+    await LandscapeSystemUi.pushAndRestore<void>(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => CustomLayoutListScreen(wsService: widget.wsService),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
     return Scaffold(
-      backgroundColor: const Color(0xFFeef4fd),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).pop(),
-          icon: const Icon(Icons.arrow_back, color: Color(0xFF1a2e4a)),
-        ),
-        title: const Text(
-          '选择手柄布局',
-          style: TextStyle(
-            color: Color(0xFF1a2e4a),
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        centerTitle: true,
-        actions: [
-          IconButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
-            icon: const Icon(Icons.settings, color: Color(0xFF6e8aa8)),
-          ),
-        ],
-      ),
+      backgroundColor: neuBg,
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _GamepadCard(
-                  icon: SvgPicture.asset('assets/icons/Xbox.svg', width: 24, height: 24, colorFilter: const ColorFilter.mode(Color(0xFF107C10), BlendMode.srcIn)),
-                  title: 'Xbox 360 Controller',
-                  subtitle: 'A B X Y · LB RB · 左右摇杆 · 十字键',
-                  color: const Color(0xFF107C10),
-                  onTap: () => _selectGamepad('xbox'),
-                ),
-                const SizedBox(height: 16),
-                _GamepadCard(
-                  icon: SvgPicture.asset('assets/icons/PS5.svg', width: 24, height: 24, colorFilter: const ColorFilter.mode(Color(0xFF003087), BlendMode.srcIn)),
-                  title: 'PS5 DualSense',
-                  subtitle: '× ○ □ △ · L1 R1 · 左右摇杆 · 十字键',
-                  color: const Color(0xFF003087),
-                  onTap: () => _selectGamepad('ps'),
-                ),
-                const SizedBox(height: 16),
-                _GamepadCard(
-                  icon: SvgPicture.asset('assets/icons/Custom.svg', width: 24, height: 24, colorFilter: const ColorFilter.mode(Color(0xFF1B8EF2), BlendMode.srcIn)),
-                  title: '自定义布局',
-                  subtitle: '创建你自己的手柄方案',
-                  color: const Color(0xFF1B8EF2),
-                  onTap: () {
-                    Haptic.tap();
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => CustomLayoutListScreen(wsService: widget.wsService),
-                      ),
-                    );
-                  },
-                ),
-              ],
+        top: false,
+        left: false,
+        right: false,
+        maintainBottomViewPadding: true,
+        child: Column(
+          children: <Widget>[
+            SizedBox(
+              key: const Key('gamepad-select-header'),
+              height: 58,
+              child: Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: IconButton(
+                      key: const Key('gamepad-select-back'),
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.arrow_back, color: neuInk),
+                    ),
+                  ),
+                  Text(
+                    strings.selectGamepadLayout,
+                    style: const TextStyle(
+                      color: neuInk,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  const horizontalPadding = 24.0;
+                  final availableWidth =
+                      constraints.maxWidth - horizontalPadding * 2;
+                  final fittedWidth = (availableWidth - _cardGap * 2) / 3;
+                  final cardWidth = fittedWidth.clamp(
+                    _minimumCardWidth,
+                    _maximumCardWidth,
+                  );
+                  final cardHeight = (constraints.maxHeight - 32).clamp(
+                    174.0,
+                    260.0,
+                  );
+                  final rowWidth = cardWidth * 3 + _cardGap * 2;
+
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: horizontalPadding,
+                      vertical: 16,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: availableWidth,
+                        minHeight: constraints.maxHeight - 32,
+                      ),
+                      child: Center(
+                        child: SizedBox(
+                          width: rowWidth,
+                          height: cardHeight,
+                          child: Row(
+                            key: const Key('gamepad-select-card-row'),
+                            children: <Widget>[
+                              _GamepadCard(
+                                key: const Key('gamepad-card-xbox'),
+                                width: cardWidth,
+                                iconAsset: 'assets/icons/Xbox.svg',
+                                title: 'Xbox 360',
+                                color: const Color(0xFF107C10),
+                                onTap: () => _selectGamepad('xbox'),
+                              ),
+                              const SizedBox(width: _cardGap),
+                              _GamepadCard(
+                                key: const Key('gamepad-card-ds4'),
+                                width: cardWidth,
+                                iconAsset: 'assets/icons/DS4.svg',
+                                title: 'DualShock 4',
+                                color: const Color(0xFF003087),
+                                onTap: () => _selectGamepad('ps'),
+                              ),
+                              const SizedBox(width: _cardGap),
+                              _GamepadCard(
+                                key: const Key('gamepad-card-custom'),
+                                width: cardWidth,
+                                iconAsset: 'assets/icons/Custom.svg',
+                                title: strings.customLayout,
+                                subtitle: strings.customLayoutHint,
+                                color: neuAc,
+                                onTap: _openCustomLayouts,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -115,16 +187,19 @@ class _GamepadSelectScreenState extends State<GamepadSelectScreen> {
 }
 
 class _GamepadCard extends StatelessWidget {
-  final Widget icon;
+  final double width;
+  final String iconAsset;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final Color color;
   final VoidCallback onTap;
 
   const _GamepadCard({
-    required this.icon,
+    super.key,
+    required this.width,
+    required this.iconAsset,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     required this.color,
     required this.onTap,
   });
@@ -135,58 +210,63 @@ class _GamepadCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(24),
         child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+          width: width,
+          padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFc4d9f0)),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF1446a0).withValues(alpha: 0.06),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
+            color: neuBg,
+            borderRadius: BorderRadius.circular(24),
+            border: GamepadVisuals.sideBorder(color),
+            boxShadow: GamepadVisuals.raised,
           ),
-          child: Row(
-            children: [
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
               Container(
-                width: 44,
-                height: 44,
+                width: 76,
+                height: 76,
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
+                  shape: BoxShape.circle,
                 ),
-                child: icon,
+                alignment: Alignment.center,
+                child: SvgPicture.asset(
+                  iconAsset,
+                  width: 46,
+                  height: 46,
+                  colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+                ),
               ),
-              const SizedBox(width: 14),
-              Expanded(
+              const SizedBox(height: 16),
+              Flexible(
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       title,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Color(0xFF1a2e4a),
-                        fontSize: 16,
+                        color: neuInk,
+                        fontSize: 17,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        color: Color(0xFF6e8aa8),
-                        fontSize: 12,
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle!,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: neuMuted, fontSize: 12),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right, color: Color(0xFFc4d9f0)),
             ],
           ),
         ),

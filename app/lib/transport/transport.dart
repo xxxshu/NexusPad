@@ -23,6 +23,17 @@ class BinaryMessage extends TransportMessage {
   BinaryMessage(this.data);
 }
 
+/// Transport-level disconnect notification for non-WebSocket channels.
+class TransportClosedMessage extends TransportMessage {
+  final String? reason;
+
+  /// 会话代际号：通道每次重新打开时递增。
+  /// [WsService] 用它丢弃旧会话迟到的关闭事件，防止误杀新会话。
+  final int? sessionGeneration;
+
+  TransportClosedMessage([this.reason, this.sessionGeneration]);
+}
+
 /// 传输通道抽象接口
 ///
 /// 实现: [WsChannel] (WebSocket), 后续: UsbChannel, BleChannel
@@ -31,6 +42,10 @@ class BinaryMessage extends TransportMessage {
 abstract class TransportChannel {
   TransportState get state;
   Stream<TransportMessage> get onMessage;
+
+  /// 会话代际号：通道每次打开（openAccessory/GATT connect）递增。
+  /// 默认 0 表示无代际概念（如 WebSocket）。
+  int get sessionGeneration => 0;
 
   /// 连接 (host, port 由具体实现解释)
   Future<void> connect(String host, int port);

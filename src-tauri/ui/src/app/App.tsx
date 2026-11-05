@@ -3,34 +3,36 @@ import { Settings, ArrowLeft, Minus, Square, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PinButtonModule, PinModuleHandle } from "./components/PinButtonModule";
 import { StatusIndicator } from "./components/StatusIndicator";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ModeSwitcher, ConnMode } from "./components/ModeSwitcher";
+import { UsbSessionButton, ConnectionPhase } from "./components/UsbSessionButton";
+import { LanguageProvider, useI18n } from "./i18n";
 
 function WindowControls() {
+  const { t } = useI18n();
   const btnStyle: React.CSSProperties = {
     display: "flex", alignItems: "center", justifyContent: "center",
     width: 32, height: 26, border: "none", background: "transparent",
     cursor: "pointer", borderRadius: 4, color: "#5a8fb5", padding: 0,
     transition: "all 0.15s",
   };
-  const win = getCurrentWindow();
   return (
     <div style={{ display: "flex", gap: 2, marginLeft: 8 }}>
-      <button style={btnStyle} onClick={() => win.minimize().catch(() => { })}
+      <button style={btnStyle} onClick={() => getCurrentWindow().minimize().catch(() => { })}
         onMouseEnter={e => { e.currentTarget.style.background = "rgba(0,98,171,0.08)"; e.currentTarget.style.color = "#003472"; }}
         onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#5a8fb5"; }}
-        title="最小化"><Minus size={14} /></button>
-      <button style={btnStyle} onClick={() => win.toggleMaximize().catch(() => { })}
+        title={t("minimize")}><Minus size={14} /></button>
+      <button style={btnStyle} onClick={() => getCurrentWindow().toggleMaximize().catch(() => { })}
         onMouseEnter={e => { e.currentTarget.style.background = "rgba(0,98,171,0.08)"; e.currentTarget.style.color = "#003472"; }}
         onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#5a8fb5"; }}
-        title="最大化"><Square size={12} /></button>
-      <button style={{ ...btnStyle }} onClick={() => win.close().catch(() => { })}
+        title={t("maximize")}><Square size={12} /></button>
+      <button style={{ ...btnStyle }} onClick={() => getCurrentWindow().close().catch(() => { })}
         onMouseEnter={e => { e.currentTarget.style.background = "#e53e3e"; e.currentTarget.style.color = "#fff"; }}
         onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "#5a8fb5"; }}
-        title="关闭"><X size={14} /></button>
+        title={t("close")}><X size={14} /></button>
     </div>
   );
 }
@@ -58,71 +60,49 @@ function NexusPadLogo() {
       </svg>
       <div>
         <div style={{ fontSize: 17, fontWeight: 700, letterSpacing: "0.03em", color: "#003472", fontFamily: "system-ui, sans-serif", lineHeight: 1.1 }}>NexusPad</div>
-        <div style={{ fontSize: 9.5, color: "#5a8fb5", letterSpacing: "0.18em", textTransform: "uppercase", marginTop: 2, fontFamily: "system-ui, sans-serif", fontWeight: 500 }}>Wireless Input</div>
       </div>
     </div>
   );
 }
 
 export default function App() {
+  return <LanguageProvider><AppContent /></LanguageProvider>;
+}
+
+function AppContent() {
+  const { t } = useI18n();
   const [view, setView] = useState<"main" | "settings">("main");
-  const [connected, setConnected] = useState(false);
   const [deviceName, setDeviceName] = useState<string | undefined>();
+  const [connectionPhase, setConnectionPhase] = useState<ConnectionPhase>("disconnected");
   const [connectionMode, setConnectionMode] = useState<ConnMode>("wifi");
   const [serverRunning, setServerRunning] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
+  const [windowSize, setWindowSize] = useState(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
   const pinRef = useRef<PinModuleHandle>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const mainRef = useRef<HTMLDivElement>(null);
-  const settingsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen("confirm-exit", () => setConfirmExit(true))
+      .then(fn => { unlisten = fn; })
+      .catch(() => { });
+    return () => unlisten?.();
+  }, []);
+
+  const handleConfirmExit = useCallback(async () => {
+    await invoke("confirm_exit").catch(() => { });
+  }, []);
 
   // Animated window height — smoothly transitions between views
-  const winRef = useRef(getCurrentWindow());
-  const animRef = useRef<number | null>(null);
-  const targetLogicalHRef = useRef(0);
-  const currentLogicalHRef = useRef(386); // initial from tauri.conf.json
-
-  const animateToLogicalHeight = useCallback((targetLogicalH: number) => {
-    targetLogicalHRef.current = targetLogicalH;
-    if (animRef.current != null) return; // already animating
-
-    const step = () => {
-      const current = currentLogicalHRef.current;
-      const target = targetLogicalHRef.current;
-      const diff = target - current;
-
-      if (Math.abs(diff) <= 2) {
-        currentLogicalHRef.current = target;
-        winRef.current.setSize(new LogicalSize(420, target)).catch(() => { });
-        animRef.current = null;
-        return;
-      }
-
-      const next = Math.round(current + diff * 0.35);
-      currentLogicalHRef.current = next;
-      winRef.current.setSize(new LogicalSize(420, next)).catch(() => { });
-      animRef.current = requestAnimationFrame(step);
+  useEffect(() => {
+    const onResize = () => {
+      setWindowSize({ width: window.innerWidth, height: window.innerHeight });
     };
-
-    animRef.current = requestAnimationFrame(step);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, []);
-
-  useEffect(() => {
-    return () => { if (animRef.current != null) cancelAnimationFrame(animRef.current); };
-  }, []);
-
-  // ResizeObserver: sync window height to match container content
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const h = Math.ceil(entry.contentRect.height);
-        if (h > 200) animateToLogicalHeight(h);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [animateToLogicalHeight]);
 
   const switchView = useCallback((newView: "main" | "settings") => {
     setView(newView);
@@ -141,6 +121,8 @@ export default function App() {
     try {
       await invoke("set_connection_mode", { mode });
       setConnectionMode(mode);
+      setConnectionPhase("disconnected");
+      setDeviceName(undefined);
     } catch (e) {
       console.error("Failed to set connection mode:", e);
     }
@@ -150,6 +132,7 @@ export default function App() {
   const handlePinStateChange = useCallback(
     (state: "idle" | "qr" | "pin" | "wait" | "done") => {
       setServerRunning(state !== "idle");
+      setConnectionPhase(state === "done" ? "connected" : state === "idle" ? "disconnected" : "connecting");
     },
     []
   );
@@ -158,15 +141,48 @@ export default function App() {
   const pollStatus = useCallback(async () => {
     try {
       const status: any = await invoke("get_status");
-      if (status.running) {
-        if (status.device_name) {
-          setConnected(true);
-          setDeviceName(status.device_name);
-        }
-        if (status.pin) pinRef.current?.updatePin(status.pin);
+      // 单一状态源：phase 严格来自 Rust 的 connection_state，
+      // 不自行用 device_name/running 推断（避免与 Rust 状态机分叉）。
+      const phase = (["disconnected", "ready", "connecting", "connected"].includes(
+        status.connection_state,
+      )
+        ? status.connection_state
+        : "disconnected") as ConnectionPhase;
+      setConnectionPhase(phase);
+      setServerRunning(status.running === true);
+      setDeviceName(status.device_name || status.ready_device_name || undefined);
+      if (status.pin) pinRef.current?.updatePin(status.pin);
+      if (status.connection_mode !== "usb") {
+        if (phase === "connected") pinRef.current?.showStop();
+        if (!status.running) pinRef.current?.resetToIdle();
       }
     } catch { }
   }, []);
+
+  const handleUsbStart = useCallback(async () => {
+    if (connectionPhase !== "ready") return;
+    const portInput = document.querySelector('[data-port-input]') as HTMLInputElement | null;
+    const port = portInput ? parseInt(portInput.value) : 8765;
+    setConnectionPhase("connecting");
+    setServerRunning(true);
+    try {
+      await invoke("start_server_cmd", { port });
+      await pollStatus();
+    } catch (error) {
+      console.error("Failed to start USB session:", error);
+      setServerRunning(false);
+      await pollStatus();
+    }
+  }, [connectionPhase, pollStatus]);
+
+  const handleUsbStop = useCallback(async () => {
+    try {
+      await invoke("stop_server_cmd");
+    } finally {
+      setServerRunning(false);
+      await pollStatus();
+    }
+  }, [pollStatus]);
 
   // Listen to Tauri server events
   useEffect(() => {
@@ -180,22 +196,41 @@ export default function App() {
     }).then(fn => unlistenFns.push(fn));
 
     listen("device-authenticated", (event: any) => {
-      const name = event.payload?.device_name || "设备";
-      setConnected(true);
+      const name = event.payload?.device_name || t("device");
+      setConnectionPhase("connected");
+      setServerRunning(true);
       setDeviceName(name);
       pinRef.current?.showStop();
     }).then(fn => unlistenFns.push(fn));
 
-    listen("device-disconnected", () => {
-      setConnected(false);
+    listen("usb-aoa-ready", (event: any) => {
+      const name = event.payload?.device_name || "NexusPad AOA";
+      setConnectionPhase("connecting");
+      setDeviceName(name);
+    }).then(fn => unlistenFns.push(fn));
+
+    listen("device-disconnected", (event: any) => {
+      const byStop = event.payload?.by_stop === true;
+      if (byStop) {
+        setServerRunning(false);
+        return;
+      }
+      if (event.payload?.recovering === true) {
+        setConnectionPhase("connecting");
+        setServerRunning(true);
+        setDeviceName(undefined);
+        pinRef.current?.showWaiting();
+        return;
+      }
+      setConnectionPhase("disconnected");
       setDeviceName(undefined);
-      setTimeout(() => {
-        invoke("stop_server_cmd").then(() => {
-          pinRef.current?.showIdle();
-        }).catch(() => {
-          pinRef.current?.showIdle();
-        });
-      }, 500);
+      pinRef.current?.resetToIdle();
+      const settle = invoke("stop_server_cmd");
+      settle.catch(() => { }).finally(() => {
+        setServerRunning(false);
+        pinRef.current?.resetToIdle();
+        void pollStatus();
+      });
     }).then(fn => unlistenFns.push(fn));
 
     listen("device-connecting-cancelled", () => {
@@ -209,26 +244,44 @@ export default function App() {
     }).then(fn => unlistenFns.push(fn));
 
     pollStatus();
-    const interval = setInterval(pollStatus, 3000);
+    const interval = setInterval(pollStatus, 750);
 
     return () => {
       unlistenFns.forEach(fn => fn());
       clearInterval(interval);
     };
-  }, [pollStatus]);
+  }, [pollStatus, t]);
 
   const isSettings = view === "settings";
+  const isWide = windowSize.width >= 760;
+  const contentPadding = isWide ? "24px 28px 26px" : "22px 20px 24px";
 
   return (
     <div
-      ref={containerRef}
       style={{
         background: "#ffffff",
         display: "flex",
         flexDirection: "column",
         fontFamily: "system-ui, -apple-system, sans-serif",
+        width: "100vw",
+        height: "100vh",
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
       }}
     >
+      <style>{`
+        html, body, #root {
+          width: 100%;
+          height: 100%;
+          margin: 0;
+          overflow: hidden;
+          box-sizing: border-box;
+        }
+        *, *::before, *::after {
+          box-sizing: border-box;
+        }
+      `}</style>
       {/* header */}
       <div
         data-tauri-drag-region
@@ -262,7 +315,7 @@ export default function App() {
               }}
             >
               <ArrowLeft size={16} />
-              返回
+              {t("back")}
             </motion.button>
           )}
         </AnimatePresence>
@@ -291,7 +344,7 @@ export default function App() {
                   e.currentTarget.style.background = "#EBF6FF";
                   e.currentTarget.style.color = "#5a8fb5";
                 }}
-                title="设置"
+                title={t("settings")}
               >
                 <Settings size={15} />
               </motion.button>
@@ -304,7 +357,7 @@ export default function App() {
                 transition={{ duration: 0.15 }}
                 style={{ color: "#003472", fontSize: 15, fontWeight: 600, letterSpacing: "0.01em", marginRight: 8 }}
               >
-                设置
+                {t("settings")}
               </motion.div>
             )}
           </AnimatePresence>
@@ -313,43 +366,60 @@ export default function App() {
       </div>
 
       {/* content */}
-      <div ref={containerRef} style={{ position: "relative", flex: 1 }}>
+      <div style={{ position: "relative", flex: 1, minHeight: 0, overflow: "hidden" }}>
         {/* main view — in flow when active */}
         <div
-          ref={mainRef}
           style={{
-            padding: "22px 20px 24px",
+            padding: contentPadding,
             display: "flex",
-            flexDirection: "column",
-            gap: 12,
+            alignItems: "center",
+            justifyContent: "center",
             transition: "opacity 0.2s ease",
             opacity: isSettings ? 0 : 1,
             position: isSettings ? "absolute" : "relative",
             top: 0, left: 0, right: 0,
+            height: "100%",
+            minHeight: 0,
+            overflowY: isSettings ? "hidden" : "auto",
             pointerEvents: isSettings ? "none" : "auto",
           }}
         >
-          <ModeSwitcher value={connectionMode} onChange={handleModeChange} disabled={serverRunning} />
-          <PinButtonModule
-            ref={pinRef}
-            connectionMode={connectionMode}
-            onStateChange={handlePinStateChange}
-            onStopped={() => { setConnected(false); setDeviceName(undefined); }}
-          />
-          <StatusIndicator connected={connected} deviceName={deviceName} />
+          <div
+            style={{
+              width: "min(100%, 520px)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+              minWidth: 0,
+              margin: "auto",
+            }}
+          >
+            <ModeSwitcher value={connectionMode} onChange={handleModeChange} disabled={serverRunning} />
+            {connectionMode === "usb" ? (
+              <UsbSessionButton phase={connectionPhase} onStart={handleUsbStart} onStop={handleUsbStop} />
+            ) : (
+              <PinButtonModule
+                ref={pinRef}
+                connectionMode={connectionMode === "ble" ? "ble" : "wifi"}
+                onStateChange={handlePinStateChange}
+                onStopped={() => { setConnectionPhase("disconnected"); setDeviceName(undefined); }}
+              />
+            )}
+            <StatusIndicator phase={connectionPhase} deviceName={deviceName} />
+          </div>
         </div>
 
         {/* settings view — in flow when active */}
         <div
-          ref={settingsRef}
           style={{
-            padding: "20px 20px 24px",
+            padding: isWide ? "22px 28px 26px" : "20px 20px 24px",
             transition: "opacity 0.2s ease",
             opacity: isSettings ? 1 : 0,
             position: isSettings ? "relative" : "absolute",
             top: 0, left: 0, right: 0,
+            height: "100%",
+            minHeight: 0,
             pointerEvents: isSettings ? "auto" : "none",
-            maxHeight: isSettings ? 310 : undefined,
             overflowY: isSettings ? "auto" : "hidden",
           }}
         >
@@ -368,9 +438,44 @@ export default function App() {
         }}
       >
         <span style={{ color: "#c5dff0", fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase" }}>
-          NexusPad v0.9.5
+          NexusPad v0.9.6
         </span>
       </div>
+
+      {confirmExit && (
+        <div style={{
+          position: "fixed", inset: 0, zIndex: 100,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          background: "rgba(0,20,44,0.28)", backdropFilter: "blur(3px)",
+        }}>
+          <div style={{
+            width: "min(380px, calc(100vw - 36px))", padding: 22,
+            background: "#f7fbff", border: "1px solid rgba(0,98,171,0.16)",
+            borderRadius: 14, boxShadow: "0 18px 60px rgba(0,52,114,0.22)",
+          }}>
+            <div style={{ color: "#003472", fontSize: 16, fontWeight: 700 }}>{t("exitTitle")}</div>
+            <div style={{ color: "#5a8fb5", fontSize: 13, lineHeight: 1.6, marginTop: 8 }}>
+              {t("exitMessage")}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
+              <button
+                onClick={() => setConfirmExit(false)}
+                style={{
+                  border: "1px solid rgba(0,98,171,0.2)", background: "#fff",
+                  color: "#315f80", borderRadius: 7, padding: "7px 14px", cursor: "pointer",
+                }}
+              >{t("cancel")}</button>
+              <button
+                onClick={handleConfirmExit}
+                style={{
+                  border: "none", background: "#d64545", color: "#fff",
+                  borderRadius: 7, padding: "7px 14px", cursor: "pointer", fontWeight: 600,
+                }}
+              >{t("confirmExit")}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

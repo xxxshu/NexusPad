@@ -1,0 +1,7 @@
+Repository: https://github.com/nefarius/ViGEmClient
+Commit: b66d02d57e32cc8595369c53418b843e958649b4
+Status: final archived upstream source snapshot
+License: MIT (see LICENSE)
+
+This commit is intentionally newer than the last v1.16.18.0 release tag. It
+contains the DS4 full output-report APIs added for ViGEmBus 1.21.442.0.

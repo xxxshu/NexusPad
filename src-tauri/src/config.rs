@@ -1,5 +1,5 @@
-use std::path::Path;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use tracing::{info, warn};
 
 /// Application configuration — persisted as JSON.
@@ -15,7 +15,9 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -30,18 +32,19 @@ impl Default for AppConfig {
 pub fn load_config(path: &Path) -> AppConfig {
     let config_path = path.join("config.json");
     match std::fs::read_to_string(&config_path) {
-        Ok(content) => {
-            match serde_json::from_str::<AppConfig>(&content) {
-                Ok(config) => {
-                    info!("Config loaded from {:?}", config_path);
-                    config
-                }
-                Err(e) => {
-                    warn!("Invalid config file {:?}: {}, using defaults", config_path, e);
-                    AppConfig::default()
-                }
+        Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
+            Ok(config) => {
+                info!("Config loaded from {:?}", config_path);
+                config
             }
-        }
+            Err(e) => {
+                warn!(
+                    "Invalid config file {:?}: {}, using defaults",
+                    config_path, e
+                );
+                AppConfig::default()
+            }
+        },
         Err(_) => {
             info!("No config file at {:?}, using defaults", config_path);
             AppConfig::default()
@@ -58,8 +61,7 @@ pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Failed to serialize config: {}", e))?;
-    std::fs::write(&config_path, json)
-        .map_err(|e| format!("Failed to write config: {}", e))?;
+    std::fs::write(&config_path, json).map_err(|e| format!("Failed to write config: {}", e))?;
     info!("Config saved to {:?}", config_path);
     Ok(())
 }

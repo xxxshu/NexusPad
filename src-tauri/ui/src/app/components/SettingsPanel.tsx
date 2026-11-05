@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { Github, ScrollText } from "lucide-react";
+import { Activity, Github, ScrollText } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-shell";
+import { useI18n } from "../i18n";
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -76,7 +77,167 @@ function Row({ label, children, hint }: { label: string; children: React.ReactNo
   );
 }
 
-function GeneralTab() {
+type DriverState = { installed: boolean; version?: string | null };
+type DriverStatuses = { vigem: DriverState; usb: DriverState };
+
+type GamepadMetrics = {
+  active: boolean;
+  transport: string;
+  raw_frames: number;
+  changed_frames: number;
+  report_rate_hz?: number | null;
+  raw_rate_hz?: number | null;
+  peak_report_rate_hz: number;
+  latency_p50_ms?: number | null;
+  latency_p95_ms?: number | null;
+  latency_p99_ms?: number | null;
+  latency_max_ms?: number | null;
+  sync_active: boolean;
+  rtt_ms?: number | null;
+  sync_exchanges: number;
+  source_rate_hz?: number | null;
+};
+
+function DiagnosticsTab() {
+  const { t } = useI18n();
+  const [metrics, setMetrics] = useState<GamepadMetrics | null>(null);
+  const [resetting, setResetting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      invoke<GamepadMetrics>("get_gamepad_metrics")
+        .then((value) => { if (active) setMetrics(value); })
+        .catch(() => { if (active) setMetrics(null); });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const number = (value: number | null | undefined, unit: string, digits = 1) =>
+    value == null || !Number.isFinite(value) ? "--" : `${value.toFixed(digits)} ${unit}`;
+  const transportName = {
+    usb: "USB",
+    ble: "BLE",
+    wifi: "WiFi",
+    idle: t("idle"),
+  }[metrics?.transport ?? "idle"] ?? metrics?.transport ?? t("idle");
+
+  const reset = () => {
+    setResetting(true);
+    invoke("reset_gamepad_metrics").finally(() => setResetting(false));
+  };
+
+  const rows: [string, string][] = [
+    [t("sourceRate"), number(metrics?.source_rate_hz, "Hz")],
+    [t("peakRate"), number(metrics?.peak_report_rate_hz, "Hz")],
+    [t("rawRate"), number(metrics?.raw_rate_hz, "Hz")],
+    [t("latencyP50"), number(metrics?.latency_p50_ms, "ms", 2)],
+    [t("latencyP95"), number(metrics?.latency_p95_ms, "ms", 2)],
+    [t("latencyP99"), number(metrics?.latency_p99_ms, "ms", 2)],
+    [t("latencyMax"), number(metrics?.latency_max_ms, "ms", 2)],
+    [t("clockSync"), metrics?.sync_active ? t("locked") : t("unlocked")],
+    [t("rtt"), number(metrics?.rtt_ms, "ms", 2)],
+    [
+      t("changedFrames"),
+      metrics ? `${metrics.changed_frames} / ${metrics.raw_frames}` : "--",
+    ],
+  ];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <SectionCard>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Activity size={16} color="#0062AB" />
+            <SectionLabel label={t("diagnosticsTitle")} />
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{
+              borderRadius: 6,
+              padding: "3px 9px",
+              fontSize: 11,
+              fontWeight: 600,
+              color: metrics?.active ? "#166534" : "#5a8fb5",
+              background: metrics?.active ? "#dcfce7" : "#fff",
+              border: metrics?.active ? "1px solid #86efac" : "1px solid rgba(0,98,171,0.16)",
+            }}>
+              {transportName}
+            </div>
+            <button
+              onClick={reset}
+              disabled={resetting}
+              style={{
+                borderRadius: 6,
+                padding: "3px 10px",
+                fontSize: 11,
+                fontWeight: 600,
+                color: "#0062AB",
+                background: "#fff",
+                border: "1px solid rgba(0,98,171,0.28)",
+                cursor: resetting ? "default" : "pointer",
+                opacity: resetting ? 0.5 : 1,
+              }}
+            >
+              {t("resetMetrics")}
+            </button>
+          </div>
+        </div>
+
+        <div style={{
+          display: "flex",
+          alignItems: "baseline",
+          gap: 10,
+          padding: "10px 0 6px",
+        }}>
+          <span style={{
+            fontSize: 40,
+            fontWeight: 700,
+            color: "#003472",
+            lineHeight: 1,
+            fontVariantNumeric: "tabular-nums",
+          }}>
+            {metrics?.report_rate_hz != null && Number.isFinite(metrics.report_rate_hz)
+              ? metrics.report_rate_hz.toFixed(0)
+              : "--"}
+          </span>
+          <span style={{ color: "#5a8fb5", fontSize: 13, fontWeight: 600 }}>{t("rumbleRate")}</span>
+        </div>
+        <div style={{ color: "#5a8fb5", fontSize: 12 }}>
+          {t("generalRateHint")}
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", columnGap: 20 }}>
+          {rows.map(([label, value]) => (
+            <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "8px 0", borderBottom: "1px solid rgba(0,98,171,0.08)", minWidth: 0 }}>
+              <span style={{ color: "#5a8fb5", fontSize: 12 }}>{label}</span>
+              <span style={{ color: "#003472", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>{value}</span>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ color: "#5a8fb5", fontSize: 12, lineHeight: 1.6 }}>
+          {t("endpointLatencyHint")}
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+function GeneralTab({
+  drivers,
+  installingVigem,
+  installVigem,
+}: {
+  drivers: DriverStatuses | null;
+  installingVigem: boolean;
+  installVigem: () => void;
+}) {
+  const { language, setLanguage, t } = useI18n();
   const [port, setPort] = useState("8765");
   const [portError, setPortError] = useState("");
   const [autoStart, setAutoStart] = useState(false);
@@ -84,9 +245,6 @@ function GeneralTab() {
   const [imeKey, setImeKey] = useState("");
   const [imeCustom, setImeCustom] = useState("");
   const [imeStatus, setImeStatus] = useState("");
-  const [vigemInstalled, setVigemInstalled] = useState<boolean | null>(null);
-  const [usbDriverOk, setUsbDriverOk] = useState<boolean | null>(null);
-  const [usbDiag, setUsbDiag] = useState<string | null>(null);
 
   const inputStyle: React.CSSProperties = {
     background: "#fff",
@@ -117,12 +275,6 @@ function GeneralTab() {
     invoke("get_minimize_to_tray").then((enabled: any) => {
       setMinimizeToTray(!!enabled);
     }).catch(() => { });
-    invoke("check_vigem_installed").then((installed: any) => {
-      setVigemInstalled(!!installed);
-    }).catch(() => { setVigemInstalled(false); });
-    invoke("check_usb_driver").then((ok: any) => {
-      setUsbDriverOk(!!ok);
-    }).catch(() => { setUsbDriverOk(false); });
   }, []);
 
   // Port change handler
@@ -149,18 +301,38 @@ function GeneralTab() {
       await invoke("save_ime_config", { ime_toggle_key: keyToSave || null });
       setImeKey(keyToSave || "");
       if (!customVal) setImeCustom("");
-      setImeStatus("✓ 已保存（下次启动服务生效）");
+      setImeStatus(t("imeSaved"));
       setTimeout(() => setImeStatus(""), 3000);
     } catch (e) {
-      setImeStatus("保存失败: " + e);
+      setImeStatus(t("imeSaveFailed") + e);
     }
   }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <SectionCard>
-        <SectionLabel label="端口设置" />
-        <Row label="监听端口" hint="重启服务后生效">
+        <SectionLabel label={t("language")} />
+        <Row label={t("interfaceLanguage")}>
+          <select
+            aria-label={t("interfaceLanguage")}
+            value={language}
+            onChange={(event) => setLanguage(event.target.value as "zh" | "en" | "ja")}
+            style={{
+              ...inputStyle,
+              width: 108,
+              cursor: "pointer",
+            }}
+          >
+            <option value="zh">{t("chinese")}</option>
+            <option value="en">{t("english")}</option>
+            <option value="ja">{t("japanese")}</option>
+          </select>
+        </Row>
+      </SectionCard>
+
+      <SectionCard>
+        <SectionLabel label={t("portSettings")} />
+        <Row label={t("listenPort")} hint={t("restartToApply")}>
           <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
             <input
               data-port-input
@@ -185,7 +357,7 @@ function GeneralTab() {
                 cursor: "pointer",
               }}
             >
-              重置
+              {t("reset")}
             </button>
           </div>
         </Row>
@@ -193,15 +365,15 @@ function GeneralTab() {
       </SectionCard>
 
       <SectionCard>
-        <SectionLabel label="自定义快捷键" />
+        <SectionLabel label={t("customShortcut")} />
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div>
-            <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>输入法切换快捷键</div>
-            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 1 }}>当手机端"中/EN"键不起作用时，配置适合你电脑的快捷键</div>
+            <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>{t("imeShortcut")}</div>
+            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 1 }}>{t("imeHint")}</div>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {[
-              { key: "", label: "默认" },
+              { key: "", label: t("default") },
               { key: "shift", label: "Shift" },
               { key: "ctrl+space", label: "Ctrl+Space" },
               { key: "Caps_Lock", label: "CapsLock" },
@@ -230,7 +402,7 @@ function GeneralTab() {
             <input
               value={imeCustom}
               onChange={(e) => setImeCustom(e.target.value)}
-              placeholder="自定义，如 ctrl+shift"
+              placeholder={t("customExample")}
               autoComplete="off"
               style={{ ...inputStyle, flex: 1 }}
             />
@@ -242,7 +414,7 @@ function GeneralTab() {
                 padding: "6px 14px", cursor: "pointer",
               }}
             >
-              保存
+              {t("save")}
             </button>
           </div>
           {imeStatus && (
@@ -257,12 +429,12 @@ function GeneralTab() {
       </SectionCard>
 
       <SectionCard>
-        <SectionLabel label="窗口行为" />
-        <Row label="开机自启">
+        <SectionLabel label={t("windowBehavior")} />
+        <Row label={t("autostart")}>
           <Toggle checked={autoStart} onChange={handleAutostartChange} />
         </Row>
         <div style={{ height: 1, background: "rgba(0,98,171,0.08)" }} />
-        <Row label="关闭时最小化到托盘" hint="关闭按钮不退出程序">
+        <Row label={t("minimizeTray")}>
           <Toggle checked={minimizeToTray} onChange={async (v) => {
             try { await invoke("set_minimize_to_tray", { enable: v }); setMinimizeToTray(v); } catch { }
           }} />
@@ -270,170 +442,96 @@ function GeneralTab() {
       </SectionCard>
 
       <SectionCard>
-        <SectionLabel label="游戏手柄驱动" />
+        <SectionLabel label={t("gamepadDriver")} />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>ViGEmBus 驱动</div>
-            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 1 }}>让 NexusPad 创建虚拟手柄控制器</div>
+            <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>{t("vigemDriver")}</div>
+            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 1 }}>
+              {drivers?.vigem.version ? `${t("version")} ${drivers.vigem.version}` : t("createVirtualController")}
+            </div>
           </div>
-          {vigemInstalled === null ? (
-            <div style={{ fontSize: 12, color: "#5a8fb5" }}>检测中...</div>
-          ) : vigemInstalled ? (
+          {drivers === null ? (
+            <div style={{ fontSize: 12, color: "#5a8fb5" }}>{t("checking")}</div>
+          ) : drivers.vigem.installed ? (
             <div style={{
               background: "#dcfce7", border: "1px solid #86efac", borderRadius: 6,
               color: "#16a34a", fontSize: 12, padding: "3px 10px", fontWeight: 600,
             }}>
-              ✓ 已安装
+              {t("installed")}
             </div>
           ) : (
             <div style={{
               background: "#fee2e2", border: "1px solid #fca5a5", borderRadius: 6,
               color: "#dc2626", fontSize: 12, padding: "3px 10px", fontWeight: 600,
             }}>
-              ✗ 未安装
+              {t("notInstalled")}
             </div>
           )}
         </div>
-        {!vigemInstalled && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-            <button
-              onClick={() => open("https://github.com/ViGEm/ViGEmBus/releases/latest")}
-              style={{
-                background: "#fff", border: "1px solid rgba(0,98,171,0.2)",
-                borderRadius: 7, color: "#0062AB", fontSize: 12,
-                padding: "6px 12px", cursor: "pointer", alignSelf: "flex-start",
-                display: "inline-flex", alignItems: "center", gap: 5,
-                fontFamily: "system-ui, sans-serif",
-              }}
-            >
-              下载 ViGEmBus
-            </button>
-            <div style={{ color: "#5a8fb5", fontSize: 11 }}>
-              安装后需要重启电脑才能生效
-            </div>
-          </div>
+        {drivers && !drivers.vigem.installed && (
+          <button
+            onClick={installVigem}
+            disabled={installingVigem}
+            style={{
+              alignSelf: "flex-start", background: "#08A1F5", border: "none",
+              borderRadius: 7, color: "#fff", fontSize: 12, padding: "7px 12px",
+              cursor: installingVigem ? "wait" : "pointer", fontWeight: 600,
+              opacity: installingVigem ? 0.7 : 1,
+            }}
+          >
+            {installingVigem ? t("installing") : t("installVigem")}
+          </button>
         )}
       </SectionCard>
 
       <SectionCard>
-        <SectionLabel label="USB 连接" />
+        <SectionLabel label={t("usbConnection")} />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>USB 驱动状态</div>
-            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 1 }}>支持通过 USB 线直接连接手机（AOA 协议）</div>
+            <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>{t("usbDriver")}</div>
+            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 1 }}>
+              {drivers?.usb.version ? `${t("version")} ${drivers.usb.version}` : t("usbDriverHint")}
+            </div>
           </div>
-          {usbDriverOk === null ? (
-            <div style={{ fontSize: 12, color: "#5a8fb5" }}>检测中...</div>
-          ) : usbDriverOk ? (
+          {drivers === null ? (
+            <div style={{ fontSize: 12, color: "#5a8fb5" }}>{t("checking")}</div>
+          ) : drivers.usb.installed ? (
             <div style={{
               background: "#dcfce7", border: "1px solid #86efac", borderRadius: 6,
               color: "#16a34a", fontSize: 12, padding: "3px 10px", fontWeight: 600,
             }}>
-              ✓ 正常
+              {t("installed")}
             </div>
           ) : (
             <div style={{
               background: "#fef3c7", border: "1px solid #fcd34d", borderRadius: 6,
               color: "#d97706", fontSize: 12, padding: "3px 10px", fontWeight: 600,
             }}>
-              ⚠ 需要检查
+              {t("needsCheck")}
             </div>
           )}
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-          <div style={{ color: "#5a8fb5", fontSize: 12 }}>
-            使用 USB 连接：
-          </div>
-          <ol style={{ color: "#5a8fb5", fontSize: 12, margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
-            <li>用 USB 线连接手机到电脑</li>
-            <li>确保手机已开启 USB 调试</li>
-            <li>在手机端选择 USB 连接方式（建议试一下不同模式）</li>
-          </ol>
-          <div style={{ background: "#f0f8ff", border: "1px solid #b8d4e8", borderRadius: 7, padding: "10px 12px" }}>
-            <div style={{ color: "#0062AB", fontSize: 12, fontWeight: 500, marginBottom: 6 }}>💡 小提示</div>
-            <div style={{ color: "#003472", fontSize: 12, lineHeight: 1.6 }}>
-              如果 USB 连接失败，请先尝试在手机上切换一下 USB 模式（如「仅充电」、「文件传输」等），然后重试连接。
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button
-              onClick={() => invoke("check_usb_driver").then((ok: any) => setUsbDriverOk(!!ok)).catch(() => setUsbDriverOk(false))}
-              style={{
-                background: "#08A1F5", border: "none",
-                borderRadius: 7, color: "#fff", fontSize: 12,
-                padding: "6px 12px", cursor: "pointer",
-                fontFamily: "system-ui, sans-serif", fontWeight: 600,
-              }}
-            >
-              刷新状态
-            </button>
-            <button
-              onClick={() => invoke("diagnose_usb").then((r: any) => setUsbDiag(String(r))).catch((e) => setUsbDiag("诊断失败: " + e))}
-              style={{
-                background: "#fff", border: "1px solid rgba(0,98,171,0.2)",
-                borderRadius: 7, color: "#0062AB", fontSize: 12,
-                padding: "6px 12px", cursor: "pointer",
-                fontFamily: "system-ui, sans-serif",
-              }}
-            >
-              基本诊断
-            </button>
-            <button
-              onClick={() => invoke("check_winusb_driver").then((r: any) => setUsbDiag(String(r))).catch((e) => setUsbDiag("诊断失败: " + e))}
-              style={{
-                background: "#fff", border: "1px solid rgba(0,98,171,0.2)",
-                borderRadius: 7, color: "#0062AB", fontSize: 12,
-                padding: "6px 12px", cursor: "pointer",
-                fontFamily: "system-ui, sans-serif",
-              }}
-            >
-              驱动检测
-            </button>
-            <button
-              onClick={() => invoke("debug_usb", { sessionName: "usb_connection_test" }).then((msg: any) => {
-                setUsbDiag(String(msg));
-              }).catch((e) => setUsbDiag("调试失败: " + e))}
-              style={{
-                background: "#673ab7", border: "none",
-                borderRadius: 7, color: "#fff", fontSize: 12,
-                padding: "6px 12px", cursor: "pointer",
-                fontFamily: "system-ui, sans-serif", fontWeight: 600,
-              }}
-            >
-              详细调试
-            </button>
-            <button
-              onClick={() => invoke("install_usb_driver").then((msg: any) => {
-                alert(msg);
-                invoke("diagnose_usb").then((r: any) => setUsbDiag(String(r)));
-              }).catch((e) => alert("驱动安装指导获取失败: " + e))}
-              style={{
-                background: "#ff9800", border: "none",
-                borderRadius: 7, color: "#fff", fontSize: 12,
-                padding: "6px 12px", cursor: "pointer",
-                fontFamily: "system-ui, sans-serif", fontWeight: 600,
-              }}
-            >
-              驱动修复指导
-            </button>
-          </div>
-          {usbDiag && (
-            <pre style={{
-              background: "#fff", border: "1px solid rgba(0,98,171,0.15)",
-              borderRadius: 7, padding: "10px 12px", fontSize: 11,
-              color: "#003472", whiteSpace: "pre-wrap", lineHeight: 1.6,
-              fontFamily: "Consolas, monospace", maxHeight: 250, overflow: "auto",
-            }}>
-              {usbDiag}
-            </pre>
-          )}
-        </div>
+        {drivers && !drivers.vigem.installed && (
+          <button
+            onClick={installVigem}
+            disabled={installingVigem}
+            style={{
+              alignSelf: "flex-start", background: "#08A1F5", border: "none", borderRadius: 7,
+              color: "#fff", fontSize: 12, padding: "7px 12px",
+              cursor: installingVigem ? "wait" : "pointer", fontWeight: 600,
+              opacity: installingVigem ? 0.7 : 1,
+            }}
+          >
+            {installingVigem ? t("installing") : t("installVigem")}
+          </button>
+        )}
       </SectionCard>
     </div>
   );
 }
 
 function AboutTab() {
+  const { t } = useI18n();
   const [version, setVersion] = useState("0.2.0");
   const [anonymous, setAnonymous] = useState(false);
   const [contact, setContact] = useState("");
@@ -460,11 +558,11 @@ function AboutTab() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <SectionCard>
-        <SectionLabel label="版本信息" />
+        <SectionLabel label={t("aboutVersion")} />
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
             <div style={{ color: "#003472", fontSize: 13, fontWeight: 500 }}>NexusPad</div>
-            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 2 }}>版本 {version} · 桌面端</div>
+            <div style={{ color: "#5a8fb5", fontSize: 12, marginTop: 2 }}>{t("version")} {version} · {t("desktopVersion")}</div>
           </div>
           <div
             style={{
@@ -482,14 +580,14 @@ function AboutTab() {
             <Github size={13} /> Github
           </button>
           <button onClick={() => open("https://github.com/xxxshu/NexusPad/releases")} style={linkBtn}>
-            <ScrollText size={13} /> 更新日志
+            <ScrollText size={13} /> {t("changelog")}
           </button>
         </div>
       </SectionCard>
 
       <SectionCard>
-        <SectionLabel label="用户反馈" />
-        <Row label="匿名反馈" hint={anonymous ? "不会收集任何个人信息" : "开启后隐藏联系方式"}>
+        <SectionLabel label={t("feedback")} />
+        <Row label={t("anonymousFeedback")} hint={anonymous ? t("noPersonalInfo") : t("noContact")}>
           <Toggle checked={anonymous} onChange={setAnonymous} />
         </Row>
         <AnimatePresence>
@@ -502,21 +600,21 @@ function AboutTab() {
               style={{ overflow: "hidden" }}
             >
               <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 2 }}>
-                <div style={{ color: "#5a8fb5", fontSize: 12 }}>填写联系方式，便于我们跟进您的反馈（可选）</div>
-                <input value={contact} onChange={(e) => setContact(e.target.value)} placeholder="邮箱 / 微信 / 其他联系方式" style={inputStyle} />
+                <div style={{ color: "#5a8fb5", fontSize: 12 }}>{t("contactHint")}</div>
+                <input value={contact} onChange={(e) => setContact(e.target.value)} placeholder={t("contactPlaceholder")} style={inputStyle} />
               </div>
             </motion.div>
           )}
         </AnimatePresence>
         <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
           <textarea
-            placeholder="描述您遇到的问题或建议..."
+            placeholder={t("feedbackPlaceholder")}
             rows={3}
             style={{ ...inputStyle, resize: "none" } as React.CSSProperties}
           />
           <button
             disabled
-            title="即将开放"
+            title={t("comingSoon")}
             style={{
               alignSelf: "flex-end", background: "#08A1F5", border: "none",
               borderRadius: 8, color: "#fff", fontSize: 13, fontWeight: 600,
@@ -524,7 +622,7 @@ function AboutTab() {
               opacity: 0.5,
             }}
           >
-            提交反馈
+            {t("submitFeedback")}
           </button>
         </div>
       </SectionCard>
@@ -533,19 +631,47 @@ function AboutTab() {
 }
 
 export function SettingsPanel() {
-  const [tab, setTab] = useState<"general" | "about">("general");
+  const { t } = useI18n();
+  const [tab, setTab] = useState<"general" | "diagnostics" | "about">("general");
+  const [drivers, setDrivers] = useState<DriverStatuses | null>(null);
+  const [installingVigem, setInstallingVigem] = useState(false);
+
+  function refreshDrivers() {
+    invoke("get_driver_status")
+      .then((status: any) => setDrivers(status as DriverStatuses))
+      .catch(() => setDrivers(null));
+  }
+
+  // SettingsPanel is mounted with the app and stays mounted while views and
+  // tabs change, so this is the only automatic driver query in the app.
+  useEffect(() => {
+    refreshDrivers();
+  }, []);
+
+  async function installVigem() {
+    if (installingVigem) return;
+    setInstallingVigem(true);
+    try {
+      await invoke("install_vigem_driver");
+    } catch (e) {
+      window.alert(`${t("imeSaveFailed")}${e}`);
+    } finally {
+      setInstallingVigem(false);
+      refreshDrivers();
+    }
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
       {/* tabs */}
       <div style={{ display: "flex", gap: 3, padding: "0 0 14px" }}>
-        {(["general", "about"] as const).map((t) => {
-          const labels = { general: "通用", about: "关于" };
-          const active = tab === t;
+        {(["general", "diagnostics", "about"] as const).map((tabKey) => {
+          const labels = { general: t("general"), diagnostics: t("diagnostics"), about: t("about") };
+          const active = tab === tabKey;
           return (
             <button
-              key={t}
-              onClick={() => setTab(t)}
+              key={tabKey}
+              onClick={() => setTab(tabKey)}
               style={{
                 background: active ? "#08A1F5" : "transparent",
                 border: active ? "none" : "1px solid rgba(0,98,171,0.15)",
@@ -558,7 +684,7 @@ export function SettingsPanel() {
                 transition: "all 0.18s",
               }}
             >
-              {labels[t]}
+              {labels[tabKey]}
             </button>
           );
         })}
@@ -574,7 +700,13 @@ export function SettingsPanel() {
             exit={{ opacity: 0, y: -5 }}
             transition={{ duration: 0.16 }}
           >
-            {tab === "general" ? <GeneralTab /> : <AboutTab />}
+            {tab === "general" ? (
+              <GeneralTab
+                drivers={drivers}
+                installingVigem={installingVigem}
+                installVigem={installVigem}
+              />
+            ) : tab === "diagnostics" ? <DiagnosticsTab /> : <AboutTab />}
           </motion.div>
         </AnimatePresence>
       </div>

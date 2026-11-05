@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!--
+    测试二进制（单元/集成测试 exe）默认不带 manifest，Windows 加载器会
+    为它们绑定 comctl32 v5.82（SxS 回退）。tao/wry 窗口链导入的
+    TaskDialogIndirect 只在 v6.0 导出，5.82 缺失会导致测试 exe 启动即
+    STATUS_ENTRYPOINT_NOT_FOUND（0xC0000139）。
+    build.rs 通过 cargo:rustc-link-arg-tests 将本 manifest 嵌入所有测试目标，
+    使其绑定 Common-Controls v6.0。仅影响测试构建，不影响应用 manifest。
+  -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>

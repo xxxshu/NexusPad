@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Match NexusPad AOA Accessory devices by Product ID -->
+    <!-- Prefer the exact NexusPad accessory, but keep broader fallbacks for OEM AOA quirks. -->
     <usb-accessory manufacturer="NexusPad" model="NexusPad Controller" version="1.0" />
+    <usb-accessory manufacturer="NexusPad" model="NexusPad Controller" />
+    <usb-accessory manufacturer="NexusPad" />
+    <usb-accessory />
 </resources>

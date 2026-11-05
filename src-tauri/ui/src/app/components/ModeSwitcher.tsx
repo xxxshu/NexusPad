@@ -1,5 +1,6 @@
 import { motion } from "motion/react";
 import { Wifi, Usb, Bluetooth } from "lucide-react";
+import { useI18n } from "../i18n";
 
 export type ConnMode = "wifi" | "usb" | "ble";
 
@@ -9,17 +10,17 @@ interface ModeSwitcherProps {
   disabled?: boolean;
 }
 
-const MODES: { mode: ConnMode; label: string; Icon: typeof Wifi }[] = [
-  { mode: "wifi", label: "局域网", Icon: Wifi },
-  { mode: "usb", label: "USB", Icon: Usb },
-  { mode: "ble", label: "蓝牙", Icon: Bluetooth },
-];
-
 /**
  * 连接模式分段滑块 — 桌面端首页使用。
  * 与手机端连接页的滑块布局保持一致：药丸形轨道 + 滑动的白色高亮块。
  */
 export function ModeSwitcher({ value, onChange, disabled = false }: ModeSwitcherProps) {
+  const { t } = useI18n();
+  const MODES: { mode: ConnMode; label: string; Icon: typeof Wifi }[] = [
+    { mode: "wifi", label: t("lan"), Icon: Wifi },
+    { mode: "usb", label: "USB", Icon: Usb },
+    { mode: "ble", label: t("bluetooth"), Icon: Bluetooth },
+  ];
   const index = MODES.findIndex((m) => m.mode === value);
   const activeIdx = index < 0 ? 0 : index;
 
@@ -34,7 +35,7 @@ export function ModeSwitcher({ value, onChange, disabled = false }: ModeSwitcher
           color: "#5a8fb5",
         }}
       >
-        连接模式
+        {t("connectionMode")}
       </div>
       <div
         style={{

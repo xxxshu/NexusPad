@@ -55,6 +55,9 @@
 	<string>Main</string>
 	<key>NSCameraUsageDescription</key>
 	<string>NexusPad 需要相机权限来扫描桌面端的二维码</string>
+	</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>NexusPad uses the local network to send controller input to your computer.</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationLandscapeLeft</string>

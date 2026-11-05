@@ -1,7 +1,7 @@
 import 'package:vibration/vibration.dart';
 
 /// 震动反馈工具类
-/// 封装 HapticFeedback 模式，与网页版 app.js 的震动模式一致
+/// 封装 HapticFeedback 模式
 class Haptic {
   static bool? _hasVibrator;
   static bool? _hasAmplitude;
