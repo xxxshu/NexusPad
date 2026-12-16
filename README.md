@@ -20,6 +20,33 @@
 
 ---
 
+## 产品界面
+
+用一部 Android 手机连接 Windows 电脑，然后把它变成触控板、键盘或游戏手柄。
+
+<p align="center">
+  <img src="assets/readme/desktop-connect.png" width="300" alt="NexusPad 桌面端连接界面，可选择局域网、USB 或蓝牙并启动服务">
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center"><strong>触控板与键盘</strong></td>
+    <td width="50%" align="center"><strong>DS4 风格手柄</strong></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/readme/touchpad-keyboard.jpg" width="100%" alt="NexusPad 触控板与屏幕键盘界面"></td>
+    <td width="50%"><img src="assets/readme/ds4-gamepad.jpg" width="100%" alt="NexusPad DS4 风格虚拟手柄界面，包含方向键、摇杆、肩键和面部按键"></td>
+  </tr>
+</table>
+
+<details>
+<summary>查看 Android USB 连接步骤</summary>
+
+<p align="center">
+  <img src="assets/readme/android-usb-guide.jpg" width="420" alt="Android 手机通过 USB 连接 NexusPad 桌面端的五步指引">
+</p>
+</details>
+
 ## 一部手机，覆盖三种使用场景
 
 ### 触控板与键盘
